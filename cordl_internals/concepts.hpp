@@ -5,7 +5,7 @@
 #include <concepts>
 #include <type_traits>
 
-#include "beatsaber-hook/shared/types.hpp"
+#include "beatsaber-hook/types.hpp"
 
 // Concepts backing the `requires` clauses cordl writes for C# generic constraints.
 //

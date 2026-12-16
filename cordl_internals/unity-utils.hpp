@@ -3,8 +3,8 @@
 #include "exceptions.hpp"
 #include "internal.hpp"
 
-#include "beatsaber-hook/shared/types.hpp"
-#include "beatsaber-hook/shared/utils.hpp"
+#include "beatsaber-hook/types.hpp"
+#include "beatsaber-hook/utils.hpp"
 
 #define __UNITYW_UNITY_NULL_HANDLE_CHECK(...) \
   if (is_alive()) return __VA_ARGS__;         \

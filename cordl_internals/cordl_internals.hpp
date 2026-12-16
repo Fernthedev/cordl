@@ -6,10 +6,10 @@
 #include "field-utils.hpp"
 #include "unity-utils.hpp"
 
-#include "beatsaber-hook/shared/byref.hpp"
-#include "beatsaber-hook/shared/members.hpp"
-#include "beatsaber-hook/shared/types.hpp"
-#include "beatsaber-hook/shared/utils.hpp"
+#include "beatsaber-hook/byref.hpp"
+#include "beatsaber-hook/members.hpp"
+#include "beatsaber-hook/types.hpp"
+#include "beatsaber-hook/utils.hpp"
 
 // TODO: Implement
 template <typename T>

@@ -266,7 +266,7 @@ dependencies = [
 [[package]]
 name = "brocolib"
 version = "0.1.0"
-source = "git+https://github.com/Stackdoubleflow/brocolib.git?branch=il2cpp_v39#f2598c2e597c78f65c74c65fea6aacded3f2da8d"
+source = "git+https://github.com/Stackdoubleflow/brocolib.git?branch=il2cpp_v39#969e9e3bebd44bac3158951d58605a0607231169"
 dependencies = [
  "bad64 0.12.0",
  "binread",
@@ -280,7 +280,7 @@ dependencies = [
 [[package]]
 name = "brocolib_proc_macros"
 version = "0.1.0"
-source = "git+https://github.com/Stackdoubleflow/brocolib.git?branch=il2cpp_v39#f2598c2e597c78f65c74c65fea6aacded3f2da8d"
+source = "git+https://github.com/Stackdoubleflow/brocolib.git?branch=il2cpp_v39#969e9e3bebd44bac3158951d58605a0607231169"
 dependencies = [
  "quote",
  "syn 1.0.109",

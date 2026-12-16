@@ -1,7 +1,7 @@
 #pragma once
 
 #include "config.hpp"
-#include "beatsaber-hook/shared/types.hpp"
+#include "beatsaber-hook/types.hpp"
 
 #include <array>
 #include <cstddef>

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "beatsaber-hook/shared/exceptions.hpp"
+#include "beatsaber-hook/exceptions.hpp"
 
 namespace {
 namespace cordl_internals {

@@ -314,7 +314,7 @@ impl<'b> CppNameResolver<'_, 'b> {
         if td.is_value_type() {
             requirements.add_def_include(
                 None,
-                CppInclude::new_exact("beatsaber-hook/shared/valuew.hpp"),
+                CppInclude::new_exact("beatsaber-hook/valuew.hpp"),
             );
             let name_components = td.get_name_components(metadata);
             let namespace = name_components.namespace.clone().unwrap_or_default();

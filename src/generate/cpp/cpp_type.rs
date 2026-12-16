@@ -125,13 +125,13 @@ impl CppTypeRequirements {
     pub fn needs_stringw_include(&mut self) {
         self.add_def_include(
             None,
-            CppInclude::new_exact("beatsaber-hook/shared/stringw.hpp"),
+            CppInclude::new_exact("beatsaber-hook/stringw.hpp"),
         );
     }
     pub fn needs_arrayw_include(&mut self) {
         self.add_def_include(
             None,
-            CppInclude::new_exact("beatsaber-hook/shared/arrayw.hpp"),
+            CppInclude::new_exact("beatsaber-hook/arrayw.hpp"),
         );
     }
 }

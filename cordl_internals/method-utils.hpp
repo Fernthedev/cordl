@@ -4,7 +4,7 @@
 #include "internal.hpp"
 #include "exceptions.hpp"
 
-#include "beatsaber-hook/shared/members.hpp"
+#include "beatsaber-hook/members.hpp"
 #include "il2cpp-tabledefs.h"
 
 #include <type_traits>

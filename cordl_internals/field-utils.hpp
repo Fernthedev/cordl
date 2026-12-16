@@ -4,8 +4,8 @@
 #include "internal.hpp"
 #include "exceptions.hpp"
 
-#include "beatsaber-hook/shared/find.hpp"
-#include "beatsaber-hook/shared/members.hpp"
+#include "beatsaber-hook/find.hpp"
+#include "beatsaber-hook/members.hpp"
 
 #include <bit>
 #include <cstddef>

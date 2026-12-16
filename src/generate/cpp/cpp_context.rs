@@ -257,7 +257,7 @@ impl CppContext {
         .unwrap();
 
         // write types.hpp include first - this makes include order mostly happy (probably System.Object would still be weird!)
-        CppInclude::new_exact("beatsaber-hook/shared/types.hpp").write(&mut typedef_writer)?;
+        CppInclude::new_exact("beatsaber-hook/types.hpp").write(&mut typedef_writer)?;
         CppInclude::new_exact(dest_path).write(&mut typedef_writer)?;
 
         // after including cordl internals
