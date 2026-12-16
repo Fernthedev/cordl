@@ -69,5 +69,16 @@ CORDL_HIDDEN TOut RunMethodRethrow(T&& instance, MethodInfo const* method, TArgs
 
   return ::i2c::run_method<TOut>(std::forward<T>(instance), method, std::forward<TArgs>(params)...);
 }
+
+/// @brief gets the value out of an i2c::result, or throws with the reason it failed
+template <typename T>
+CORDL_HIDDEN ::i2c::remove_result_t<T> unwrap_result(T result) {
+  if constexpr (::i2c::is_result_v<T>) {
+    if (!result) throw ::i2c::trace_exception(std::move(result).error());
+    return *result;
+  } else {
+    return result;
+  }
+}
 } // namespace cordl_internals
 } // end anonymous namespace
