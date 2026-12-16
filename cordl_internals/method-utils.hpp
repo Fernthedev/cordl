@@ -69,5 +69,21 @@ CORDL_HIDDEN TOut RunMethodRethrow(T&& instance, MethodInfo const* method, TArgs
 
   return ::i2c::run_method<TOut>(std::forward<T>(instance), method, std::forward<TArgs>(params)...);
 }
+
+/// @brief gets the value out of an i2c::result, throwing the reason it failed
+///
+/// beatsaber-hook 10 has make_generic report a failed inflation as an i2c::result whose error says why
+/// (not a generic method, an argument without a System.Type, MakeGenericMethod refusing, ...), so the
+/// error is thrown as the same i2c::trace_exception THROW_UNLESS threw rather than being dropped. An
+/// older beatsaber-hook hands back the value itself, which passes through unchanged.
+template <typename T>
+CORDL_HIDDEN ::i2c::remove_result_t<T> unwrap_result(T result) {
+  if constexpr (::i2c::is_result_v<T>) {
+    if (!result) throw ::i2c::trace_exception(std::move(result).error());
+    return *result;
+  } else {
+    return result;
+  }
+}
 } // namespace cordl_internals
 } // end anonymous namespace

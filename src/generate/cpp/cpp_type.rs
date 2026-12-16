@@ -1006,8 +1006,10 @@ impl CppType {
                                 {{{declaring_classof_call}, {slot}}}
                             )));"
                         ),
+                        // make_generic has returned an i2c::result since beatsaber-hook 10, so unwrap_result
+                        // hands over the pointer and throws the library's reason when there is none
                         format!(
-                            "auto* {METHOD_INFO_VAR_NAME} = THROW_UNLESS(::i2c::no_logger{{}}, ::i2c::make_generic(
+                            "auto* {METHOD_INFO_VAR_NAME} = ::cordl_internals::unwrap_result(::i2c::make_generic(
                                 {METHOD_INFO_VAR_NAME}_base,
                                 {{{template_names}}}
                             ));"
@@ -1044,10 +1046,10 @@ impl CppType {
                     {declaring_classof_call},
                     {{\"{m_name}\", {{{template_names}}}, {{{params_types_format}}}}}
                 )));"),
-                format!("static auto* {METHOD_INFO_VAR_NAME} = THROW_UNLESS(::i2c::no_logger{{}}, (::i2c::make_generic(
+                format!("static auto* {METHOD_INFO_VAR_NAME} = ::cordl_internals::unwrap_result(::i2c::make_generic(
                     {METHOD_INFO_VAR_NAME}_base,
                     {{{template_names}}}
-                )));"),
+                ));"),
                 ]
             }
             None => {
