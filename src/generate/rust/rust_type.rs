@@ -14,10 +14,8 @@ use crate::{
     generate::{
         cs_members::{CSMethodFlags, CsConstructor, CsField, CsMethod, CsParam},
         cs_type::CsType,
-        cs_type_tag::{self, CsTypeTag},
-        metadata::CordlMetadata,
+        cs_type_tag::CsTypeTag,
         offsets::SizeInfo,
-        type_extensions::{TypeDefinitionExtensions, TypeDefinitionIndexExtensions, TypeIndexExt},
         writer::Writer,
     },
 };
@@ -138,6 +136,29 @@ pub struct RustType {
     pub size_info: Option<SizeInfo>,
     pub is_compiler_generated: bool,
 }
+fn unique_name(used: &mut HashSet<String>, name: String) -> String {
+    if used.insert(name.clone()) {
+        return name;
+    }
+    for suffix in 1.. {
+        let candidate = format!("{name}_{suffix}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+// Reserve New for constructors even when this type has none. Runtime lookup
+// always uses the original metadata name, including for overloaded methods.
+fn managed_method_name(used: &mut HashSet<String>, managed: &str, rust: String) -> String {
+    if managed == "New" {
+        unique_name(used, format!("_{rust}"))
+    } else {
+        rust
+    }
+}
+
 impl RustType {
     pub(crate) fn make_rust_type(
         tag: CsTypeTag,
@@ -158,15 +179,9 @@ impl RustType {
 
         let rs_name_components = RustNameComponents {
             generics,
-            name: config.name_rs(&cs_name_components.name),
-            namespace: Some(
-                config.namespace_rs(&cs_name_components.namespace.clone().unwrap_or_default()),
-            ),
-            is_ref: false,
-            is_dyn: false,
             is_ptr: cs_type.is_reference_type,
-            is_mut: cs_type.is_reference_type, // value types don't need to be mutable
-            ..Default::default()
+            is_mut: cs_type.is_reference_type,
+            ..RustNameComponents::for_definition(cs_name_components, config)
         };
 
         let feature_impl_class =
@@ -363,13 +378,7 @@ impl RustType {
         let parent = RustNameComponents {
             name: "Il2CppObject".to_string(),
             namespace: Some("quest_hook::libil2cpp".to_string()),
-            generics: None,
-            is_mut: false,
-            is_ptr: false,
-
-            is_ref: false,
-            is_dyn: false,
-            is_static_ref: false,
+            ..Default::default()
         };
         let parent_field = RustField {
             name: format_ident!("{}", PARENT_FIELD),
@@ -557,6 +566,7 @@ impl RustType {
             .map(|m| (m.name.clone(), m.parameters.as_slice()))
             .collect_vec();
 
+        let mut used = self.methods.iter().map(|m| m.name.to_string()).collect();
         for (i, c) in constructors.iter().enumerate() {
             let m_name_rs = self.make_overloaded_name(
                 &overloaded_method_data,
@@ -565,12 +575,8 @@ impl RustType {
                 i,
             );
 
-            let params = c
-                .parameters
-                .iter()
-                .map(|p| self.make_parameter(p, name_resolver, config))
-                .collect_vec();
-
+            let m_name_rs = unique_name(&mut used, m_name_rs);
+            let params = self.make_parameters(&c.parameters, name_resolver, config);
             let param_names = params.iter().map(|p| &p.name).collect_vec();
             let param_types = params.iter().map(|p| &p.param_type).collect_vec();
             let n = params.len();
@@ -589,24 +595,19 @@ impl RustType {
                 .unwrap_or_default();
             let g_ty = Self::generics_tuple_type(&generics);
 
-            // Cache the `.ctor` lookup ourselves rather than going through
-            // `Il2CppObject::invoke_void`, which repeats an uncached `find_method` by name on
-            // every call - same reasoning as the OnceLock caching in `make_method_body`.
-            let body: Vec<syn::Stmt> = parse_quote! {
-                let __cordl_object: &mut Self = <Self as quest_hook::libil2cpp::Type>::class().instantiate();
-
-                static METHOD: std::sync::OnceLock<&'static quest_hook::libil2cpp::MethodInfo> = std::sync::OnceLock::new();
-                let __cordl_ctor: &'static quest_hook::libil2cpp::MethodInfo = *METHOD.get_or_init(|| {
+            let lookup = Self::method_lookup(
+                self.rs_name_components.generics.is_some(),
+                &generics,
+                parse_quote! {
                     <Self as quest_hook::libil2cpp::Type>::class()
                         .find_method::<(#(#param_types),*), #g_ty, (), #n>(".ctor")
-                        .unwrap_or_else(|e| {
-                            panic!(
-                                "no matching constructor found for {}(...) Cause: {e:?}",
-                                <Self as quest_hook::libil2cpp::Type>::class()
-                            )
-                        })
-                });
-
+                        .unwrap_or_else(|e| panic!("no matching constructor found for {}(...) Cause: {e:?}",
+                            <Self as quest_hook::libil2cpp::Type>::class()))
+                },
+            );
+            let body: Vec<syn::Stmt> = parse_quote! {
+                let __cordl_object: &mut Self = <Self as quest_hook::libil2cpp::Type>::class().instantiate();
+                let __cordl_ctor = #lookup;
                 let _cordl_ctor_ret: () = unsafe { __cordl_ctor.invoke_unchecked(&mut *__cordl_object, (#(#param_names),*))? };
 
                 Ok(__cordl_object.into())
@@ -717,6 +718,7 @@ impl RustType {
         name_resolver: &RustNameResolver,
         config: &RustGenerationConfig,
     ) {
+        let mut reserved = methods.iter().map(|m| config.name_rs(&m.name)).collect();
         for (_, overload_methods) in methods
             .iter()
             // .filter(|m| m.instance)
@@ -737,6 +739,8 @@ impl RustType {
                     i,
                 );
 
+                let m_name_rs = managed_method_name(&mut reserved, m_name, m_name_rs);
+
                 let m_ret_ty = name_resolver
                     .resolve_name(self, &m.return_type, TypeUsage::ReturnType, true, true)
                     .wrap_by_gc();
@@ -744,12 +748,7 @@ impl RustType {
                 let m_result_ty: syn::Type =
                     parse_quote!(quest_hook::libil2cpp::Result<#m_ret_ty_ident>);
 
-                let params = m
-                    .parameters
-                    .iter()
-                    .map(|p| self.make_parameter(p, name_resolver, config))
-                    .collect_vec();
-
+                let params = self.make_parameters(&m.parameters, name_resolver, config);
                 let param_names = params.iter().map(|p| &p.name);
                 let param_types = params.iter().map(|p| &p.param_type);
 
@@ -821,17 +820,36 @@ impl RustType {
         parse_quote!( (#(#idents),*) )
     }
 
-    /// `Type::class()`'s default implementation (quest_hook's `typecheck/ty.rs`) does an
-    /// uncached `Il2CppClass::find(namespace, name)` on every call - a string-keyed lookup
-    /// that's on the hot path of every generated method/constructor call (each looks up
-    /// `Self::class()` at least once). Overriding it here with a `OnceLock` cache turns every
-    /// call after the first into a plain atomic load.
+    // A static inside a generic function is shared across all instantiations.
+    // Only use the single OnceLock fast path when the lookup is independent
+    // of both the enclosing type arguments and the method type arguments.
+    fn method_lookup(
+        generic_class: bool,
+        generics: &[RustGeneric],
+        lookup: syn::Expr,
+    ) -> syn::Expr {
+        if generic_class || !generics.is_empty() {
+            let args = Self::generics_tuple_type(generics);
+            parse_quote! {{
+                static METHOD: quest_hook::libil2cpp::GenericCache<quest_hook::libil2cpp::MethodInfo> =
+                    quest_hook::libil2cpp::GenericCache::new();
+                METHOD.get::<(Self, #args)>(|| #lookup)
+            }}
+        } else {
+            parse_quote! {{
+                static METHOD: std::sync::OnceLock<&'static quest_hook::libil2cpp::MethodInfo> =
+                    std::sync::OnceLock::new();
+                *METHOD.get_or_init(|| #lookup)
+            }}
+        }
+    }
+
     fn class_fn_override(
         namespace: &str,
         class_name: &str,
         generic_names: Option<Vec<syn::GenericArgument>>,
     ) -> syn::ImplItemFn {
-        let lookup: syn::Expr = match generic_names {
+        let lookup: syn::Expr = match &generic_names {
             Some(names) => parse_quote! {
                 quest_hook::libil2cpp::Il2CppClass::find(#namespace, #class_name)
                     .unwrap_or_else(|| panic!("Class {}.{} not found", #namespace, #class_name))
@@ -845,6 +863,15 @@ impl RustType {
             },
         };
 
+        if generic_names.is_some() {
+            return parse_quote! {
+                fn class() -> &'static quest_hook::libil2cpp::Il2CppClass {
+                    static CLASS: quest_hook::libil2cpp::GenericCache<quest_hook::libil2cpp::Il2CppClass> =
+                        quest_hook::libil2cpp::GenericCache::new();
+                    CLASS.get::<Self>(|| #lookup)
+                }
+            };
+        }
         parse_quote! {
             fn class() -> &'static quest_hook::libil2cpp::Il2CppClass {
                 static CLASS: ::std::sync::OnceLock<&'static quest_hook::libil2cpp::Il2CppClass> = ::std::sync::OnceLock::new();
@@ -914,9 +941,15 @@ impl RustType {
                 None => parse_quote!(__cordl_base_method),
             };
 
+            // A value receiver is unboxed and has no object header or subclass.
+            let receiver_class: syn::Expr = if self.is_value_type {
+                parse_quote!(__cordl_declaring_class)
+            } else {
+                parse_quote!(quest_hook::libil2cpp::RefType::as_object(self).class())
+            };
             parse_quote! {
-                let __cordl_self_class = quest_hook::libil2cpp::RefType::as_object(self).class();
                 let __cordl_declaring_class = <Self as quest_hook::libil2cpp::Type>::class();
+                let __cordl_self_class = #receiver_class;
                 let __cordl_base_method: &'static quest_hook::libil2cpp::MethodInfo = __cordl_self_class
                     .find_method_by_vtable(__cordl_declaring_class, #slot)
                     .unwrap_or_else(|| panic!("no vtable method found for slot {} of {}", #slot, #m_name));
@@ -955,12 +988,16 @@ impl RustType {
                 None => parse_quote!(__cordl_base_method),
             };
 
-            parse_quote! {
-                static METHOD: std::sync::OnceLock<&'static quest_hook::libil2cpp::MethodInfo> = std::sync::OnceLock::new();
-                let #method_name: &'static quest_hook::libil2cpp::MethodInfo = *METHOD.get_or_init(|| {
+            let lookup = Self::method_lookup(
+                self.rs_name_components.generics.is_some(),
+                method_generics,
+                parse_quote! {{
                     let __cordl_base_method: &'static quest_hook::libil2cpp::MethodInfo = #find_call;
                     #resolved
-                });
+                }},
+            );
+            parse_quote! {
+                let #method_name: &'static quest_hook::libil2cpp::MethodInfo = #lookup;
             }
         };
 
@@ -986,25 +1023,32 @@ impl RustType {
         }
     }
 
-    fn make_parameter(
+    fn make_parameters(
         &mut self,
-        p: &CsParam,
+        params: &[CsParam],
         name_resolver: &RustNameResolver<'_, '_>,
         config: &RustGenerationConfig,
-    ) -> RustParam {
-        let p_ty = name_resolver
-            .resolve_name(self, &p.il2cpp_ty, TypeUsage::Parameter, true, false)
-            .wrap_by_gc();
-        // let p_il2cpp_ty = p.il2cpp_ty.get_type(name_resolver.cordl_metadata);
-
-        let name_rs = config.name_rs(&p.name);
-        RustParam {
-            name: format_ident!("{name_rs}"),
-            param_type: p_ty.to_type_token(),
-            // is_ref: p_il2cpp_ty.is_byref(),
-            // is_ptr: !p_il2cpp_ty.valuetype,
-            // is_mut: true,
-        }
+    ) -> Vec<RustParam> {
+        let mut used = HashSet::new();
+        params
+            .iter()
+            .enumerate()
+            .map(|(index, p)| {
+                let name = if p.name.trim().is_empty() {
+                    format!("arg{index}")
+                } else {
+                    config.name_rs(&p.name)
+                };
+                let name = unique_name(&mut used, name);
+                let ty = name_resolver
+                    .resolve_name(self, &p.il2cpp_ty, TypeUsage::Parameter, true, false)
+                    .wrap_by_gc();
+                RustParam {
+                    name: format_ident!("{name}"),
+                    param_type: ty.to_type_token(),
+                }
+            })
+            .collect()
     }
 
     pub fn name(&self) -> &String {
@@ -1038,53 +1082,6 @@ impl RustType {
         }
 
         Ok(())
-    }
-
-    pub fn nested_fixup(
-        &mut self,
-        context_tag: &CsTypeTag,
-        cs_type: &CsType,
-        metadata: &CordlMetadata,
-        config: &RustGenerationConfig,
-    ) {
-        // Nested type unnesting fix
-        let Some(declaring_tag) = cs_type.declaring_ty.as_ref() else {
-            return;
-        };
-
-        let mut declaring_td = declaring_tag
-            .get_tdi()
-            .get_type_definition(metadata.metadata);
-        let mut declaring_name = declaring_td.get_name_components(metadata.metadata).name;
-
-        while declaring_td.declaring_type_index.idx_is_valid() {
-            let declaring_ty =
-                &metadata.metadata_registration.types[declaring_td.declaring_type_index.idx()];
-
-            let declaring_tag =
-                cs_type_tag::CsTypeTag::from_type_data(declaring_ty.data, metadata.metadata);
-
-            declaring_td = declaring_tag
-                .get_tdi()
-                .get_type_definition(metadata.metadata);
-
-            let name = declaring_td.get_name_components(metadata.metadata).name;
-            declaring_name = format!("{declaring_name}_{name}",);
-        }
-
-        let context_td = context_tag.get_tdi().get_type_definition(metadata.metadata);
-        let declaring_namespace = context_td.namespace(metadata.metadata);
-
-        let combined_name = format!("{}_{}", declaring_name, self.name());
-
-        self.rs_name_components.namespace = Some(config.namespace_rs(declaring_namespace));
-        self.rs_name_components.name = config.name_rs(&combined_name);
-    }
-    pub fn enum_fixup(&mut self, cs_type: &CsType) {
-        if !cs_type.is_enum_type {
-            return;
-        }
-        self.rs_name_components.generics = None;
     }
 
     /// easy switch to enable optional derive feature
@@ -1216,7 +1213,7 @@ impl RustType {
         Ok(())
     }
 
-    fn write_enum_type(&self, writer: &mut Writer, config: &RustGenerationConfig) -> Result<()> {
+    fn write_enum_type(&self, writer: &mut Writer, _config: &RustGenerationConfig) -> Result<()> {
         let fields = self
             .constants
             .iter()
@@ -1257,35 +1254,49 @@ impl RustType {
             .to_type_token();
 
         let name_ident = self.rs_name_components.to_name_ident();
-        let path_ident = self.rs_name_components.to_type_path_token();
-
-        let cs_namespace = self
-            .cs_name_components
-            .namespace
-            .clone()
-            .unwrap_or_default();
-        let cs_name_str = self
-            .cs_name_components
-            .clone()
-            .remove_namespace()
-            .combine_all();
-
-        let quest_hook_path: syn::Path = parse_quote!(quest_hook::libil2cpp);
         let impl_value = self.implement_value_type();
 
         let feature = self.self_def_feature.as_ref().map(|f| f.to_token_stream());
         let mapped_feature_derive =
             self.optional_derive(&["Debug", "Clone", "Copy", "PartialEq", "Eq", "Default"]);
 
+        let declaration = if let Some(args) = self.get_generics_names_args(0) {
+            // An enum nested in a generic class inherits its type parameters.
+            // Keep each closed type distinct without adding a payload to a variant.
+            let generics = self.get_generics(0);
+            let path = self.rs_name_components.to_type_path_token();
+            let constants = self.constants.iter().map(|field| {
+                let name = &field.name;
+                let value = &field.value;
+                quote! { pub const #name: Self = Self(#value, std::marker::PhantomData); }
+            });
+            quote! {
+                #[repr(transparent)]
+                pub struct #name_ident(pub #backing_type, pub std::marker::PhantomData<fn() -> (#(#args,)*)>);
+                #feature
+                impl #generics #path {
+                    #(#constants)*
+                }
+            }
+        } else if self.constants.is_empty() {
+            // Metadata can have no named constants (e.g. System.ByteEnum).
+            // Rust forbids #[repr(u8)] on a zero-variant enum.
+            quote! {
+                #[repr(transparent)]
+                pub struct #name_ident(pub #backing_type);
+            }
+        } else {
+            quote! {
+                #[repr(#backing_type)]
+                pub enum #name_ident {
+                    #(#fields),*
+                }
+            }
+        };
         let tokens = quote! {
             #feature
             #mapped_feature_derive
-            #[repr(#backing_type)]
-            pub enum #name_ident {
-                #(#fields),*
-            }
-
-
+            #declaration
             #impl_value
         };
 
@@ -1351,12 +1362,12 @@ impl RustType {
             unsafe impl #generics #quest_hook_path::ThisArgument for #path_ident {
                 type Type = Self;
 
-                fn matches(method: &#quest_hook_path::MethodInfo) -> bool {
+                fn matches_method(method: &#quest_hook_path::MethodInfo) -> bool {
                     <Self as #quest_hook_path::Type>::matches_this_argument(method)
                 }
 
                 fn invokable(&mut self) -> *mut std::ffi::c_void {
-                    unsafe { #quest_hook_path::value_box(self) as *mut std::ffi::c_void }
+                    < &mut Self as #quest_hook_path::ThisArgument >::invokable(&mut &mut *self)
                 }
             }
         };
@@ -1803,5 +1814,67 @@ impl<T> Deref for CustomArc<T> {
 impl<T: ToTokens> ToTokens for CustomArc<T> {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         self.0.as_ref().to_tokens(tokens)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_selection_includes_the_closed_class_and_method() {
+        let method = |generic_class, args: &[RustGeneric]| {
+            RustType::method_lookup(generic_class, args, parse_quote!(resolve()))
+                .to_token_stream()
+                .to_string()
+                .replace(' ', "")
+        };
+        assert!(method(false, &[]).contains("OnceLock"));
+        // Includes constructors and parameterless methods on a generic class.
+        assert!(method(true, &[]).contains("METHOD.get::<(Self,())>"));
+        let args = [
+            RustGeneric::from("T".to_owned()),
+            RustGeneric::from("U".to_owned()),
+        ];
+        assert!(method(false, &args).contains("METHOD.get::<(Self,(T,U))>"));
+        assert!(method(true, &args).contains("METHOD.get::<(Self,(T,U))>"));
+
+        let class = RustType::class_fn_override("System", "List", Some(vec![parse_quote!(T)]));
+        assert!(
+            class
+                .to_token_stream()
+                .to_string()
+                .replace(' ', "")
+                .contains("CLASS.get::<Self>")
+        );
+    }
+
+    #[test]
+    fn generated_names_can_collide_with_real_names() {
+        let mut used = HashSet::new();
+        for (name, expected) in [("arg0", "arg0"), ("arg0_1", "arg0_1"), ("arg0", "arg0_2")] {
+            assert_eq!(unique_name(&mut used, name.to_owned()), expected);
+        }
+    }
+
+    #[test]
+    fn managed_new_is_always_renamed() {
+        let mut methods = HashSet::new();
+        assert_eq!(
+            managed_method_name(&mut methods, "New", "New".into()),
+            "_New"
+        );
+        assert_eq!(
+            managed_method_name(&mut methods, "New", "New_i32_0".into()),
+            "_New_i32_0"
+        );
+        assert_eq!(
+            managed_method_name(&mut methods, "New", "New".into()),
+            "_New_1"
+        );
+        assert_eq!(
+            managed_method_name(&mut methods, "NewItem", "NewItem".into()),
+            "NewItem"
+        );
     }
 }

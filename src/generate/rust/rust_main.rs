@@ -14,6 +14,7 @@ use crate::generate::{
 pub fn run_rust(
     cs_collection: TypeContextCollection,
     metadata: &CordlMetadata,
+    skip_clippy: bool,
 ) -> color_eyre::Result<()> {
     let rs_context_collection =
         RustContextCollection::from_cs_collection(cs_collection, metadata, &STATIC_CONFIG);
@@ -309,8 +310,10 @@ pub fn run_rust(
 
     rs_context_collection.write_namespace_modules(&STATIC_CONFIG)?;
     rs_context_collection.write_feature_block(&STATIC_CONFIG)?;
+    // Release the syntax trees before starting another memory-intensive process.
+    drop(rs_context_collection);
 
-    if let Err(e) = clippy_files() {
+    if !skip_clippy && let Err(e) = clippy_files() {
         eprintln!("Clippy failed: {}", e);
     }
     println!("Formatting files...");
@@ -323,6 +326,7 @@ fn format_files() -> color_eyre::Result<()> {
     use std::process::Command;
 
     let status = Command::new("cargo")
+        .env_remove("RUSTUP_TOOLCHAIN")
         .arg("fmt")
         .current_dir(&STATIC_CONFIG.source_path)
         .status()
@@ -342,7 +346,9 @@ fn clippy_files() -> color_eyre::Result<()> {
     use std::process::Command;
 
     let status = Command::new("cargo")
+        .env_remove("RUSTUP_TOOLCHAIN")
         .arg("clippy")
+        .arg("-j1")
         .arg("--all-targets")
         .arg("--all-features")
         .arg("--fix")

@@ -74,6 +74,11 @@ struct Cli {
     #[clap(short, long)]
     format: bool,
 
+    /// Skip the generated Rust crate's all-features Clippy pass.
+    #[cfg(feature = "rust")]
+    #[clap(long)]
+    skip_clippy: bool,
+
     #[clap(short, long)]
     remove_verbose_comments: bool,
 
@@ -453,7 +458,7 @@ fn main() -> color_eyre::Result<()> {
         #[cfg(feature = "rust")]
         TargetLang::Rust => {
             use generate::rust;
-            rust::rust_main::run_rust(cs_context_collection, &metadata)?;
+            rust::rust_main::run_rust(cs_context_collection, &metadata, cli.skip_clippy)?;
 
             Ok(())
         }

@@ -1,4 +1,4 @@
-use brocolib::{global_metadata::Il2CppTypeDefinition, runtime_metadata::Il2CppTypeEnum};
+use brocolib::runtime_metadata::Il2CppTypeEnum;
 use itertools::Itertools;
 
 use crate::{
@@ -31,27 +31,29 @@ impl<'b> RustNameResolver<'_, 'b> {
     ) -> RustNameComponents {
         let metadata = self.cordl_metadata;
         match &ty.data {
-            ResolvedTypeData::Array(array_type) => {
-                let generic = self
+            ResolvedTypeData::Array(element) | ResolvedTypeData::RankedArray { element, .. } => {
+                let element = self
                     .resolve_name(
                         declaring_cpp_type,
-                        array_type,
+                        element,
                         type_usage,
                         add_to_impl,
                         require_impl,
                     )
                     .wrap_by_gc();
-                let generic_formatted = generic.combine_all();
-
-                // declaring_cpp_type.requirements.needs_array_include();
-
+                let mut generics = vec![element.combine_all().into()];
+                let name = if let ResolvedTypeData::RankedArray { rank, .. } = &ty.data {
+                    generics.push(rank.to_string().into());
+                    "RankedArray"
+                } else {
+                    "Il2CppArray"
+                };
                 RustNameComponents {
-                    name: "Il2CppArray".into(),
+                    name: name.into(),
                     namespace: Some("quest_hook::libil2cpp".to_string()),
-                    generics: Some(vec![generic_formatted.clone().into()]),
+                    generics: Some(generics),
                     is_ptr: true,
                     is_mut: true,
-
                     ..Default::default()
                 }
             }
@@ -63,6 +65,11 @@ impl<'b> RustNameResolver<'_, 'b> {
                     add_to_impl,
                     require_impl,
                 );
+                // Opaque replacements already carry their own arguments, e.g.
+                // ValueTypePadding<16> takes a size, not the managed type arguments.
+                if type_def_name_components.is_opaque {
+                    return type_def_name_components;
+                }
                 let generic_types_formatted = vec
                     .iter()
                     .map(|(r, inc)| {
@@ -252,17 +259,7 @@ impl<'b> RustNameResolver<'_, 'b> {
             });
 
         if incl_ty.is_compiler_generated {
-            // automatically blacklist
             return self.wrapper_type_for_tdi(resolved_tag);
-
-            // return if incl_ty.is_reference_type || incl_ty.is_interface {
-            //     il2cpp_object()
-            // } else if incl_ty.is_enum_type {
-            //     return incl_ty.backing_type_enum.clone().unwrap();
-            // } else {
-            //     // TODO: not correct
-            //     return il2cpp_object();
-            // };
         }
         let resolved_context_root_tag = self.collection.get_context_root_tag(resolved_tag);
         let self_context_root_tag = self
@@ -294,6 +291,13 @@ impl<'b> RustNameResolver<'_, 'b> {
     }
 
     fn wrapper_type_for_tdi(&self, tag: CsTypeTag) -> RustNameComponents {
+        RustNameComponents {
+            is_opaque: true,
+            ..self.opaque_replacement(tag)
+        }
+    }
+
+    fn opaque_replacement(&self, tag: CsTypeTag) -> RustNameComponents {
         let td = &self
             .cordl_metadata
             .metadata
@@ -312,7 +316,12 @@ impl<'b> RustNameResolver<'_, 'b> {
         }
 
         if td.is_value_type() {
-            let size_info = offsets::get_size_info_from_tag(tag, self.cordl_metadata);
+            let inst = tag.get_generic_inst(self.cordl_metadata.metadata);
+            let size_info = offsets::get_size_info(
+                tag.get_tdi(),
+                inst.map(|args| args.types.as_slice()),
+                self.cordl_metadata,
+            );
             let struct_size = size_info.instance_size;
 
             // ValueTypePadding<{struct_size}>

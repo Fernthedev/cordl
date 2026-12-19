@@ -110,17 +110,15 @@ impl<'b> CppNameResolver<'_, 'b> {
                 hard_include,
                 type_usage,
             ),
-            ResolvedTypeData::Primitive(il2_cpp_type_enum)
-                if *il2_cpp_type_enum == Il2CppTypeEnum::Object =>
-            {
-                self.resolve_type(
-                    &metadata.object_tdi.into(),
-                    declaring_cpp_type,
-                    metadata,
-                    hard_include,
-                    type_usage,
-                )
-            }
+            // ArrayW resolves only vectors. Keep the object fallback for ranked arrays in C++.
+            ResolvedTypeData::RankedArray { .. }
+            | ResolvedTypeData::Primitive(Il2CppTypeEnum::Object) => self.resolve_type(
+                &metadata.object_tdi.into(),
+                declaring_cpp_type,
+                metadata,
+                hard_include,
+                type_usage,
+            ),
             ResolvedTypeData::Primitive(il2_cpp_type_enum) => {
                 let requirements = &mut declaring_cpp_type.requirements;
 

@@ -28,7 +28,6 @@ impl RustGenerationConfig {
 
     pub fn name_rs_plus(&self, string: &str, additional_exclude: &[&str]) -> String {
         if string.trim().is_empty() {
-            // TODO: handle when multiple params are empty whitespace
             return "_cordl_fixed_empty_name_whitespace".to_string();
         }
 

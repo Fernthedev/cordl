@@ -209,21 +209,29 @@ impl RustContextCollection {
         &mut self.all_contexts
     }
 
-    pub fn write_all(&self, config: &RustGenerationConfig) -> color_eyre::Result<()> {
-        let amount = self.all_contexts.len() as f64;
+    // Assemblies can repeat a namespace and type name. Rust only has one
+    // module at that path. Use the first definition in metadata order for
+    // both the file and its Cargo features, regardless of HashMap order.
+    fn output_contexts(&self) -> impl Iterator<Item = &RustContext> {
         self.all_contexts
             .iter()
-            .enumerate()
-            .try_for_each(|(i, (_, c))| {
-                trace!(
-                    "Writing {:.4}% ({}/{}) {}",
-                    (i as f64 / amount * 100.0),
-                    i,
-                    amount,
-                    c.fundamental_path.display(),
-                );
-                c.write(config)
-            })
+            .sorted_by_key(|(tag, _)| **tag)
+            .map(|(_, context)| context)
+            .unique_by(|context| &context.fundamental_path)
+    }
+
+    pub fn write_all(&self, config: &RustGenerationConfig) -> color_eyre::Result<()> {
+        let amount = self.all_contexts.len() as f64;
+        self.output_contexts().enumerate().try_for_each(|(i, c)| {
+            trace!(
+                "Writing {:.4}% ({}/{}) {}",
+                (i as f64 / amount * 100.0),
+                i,
+                amount,
+                c.fundamental_path.display(),
+            );
+            c.write(config)
+        })
     }
 
     /// Writes the Cargo.toml file with all features
@@ -252,8 +260,7 @@ impl RustContextCollection {
 
         // Group each rust type to its list of dependencies
         let dependency_graph: Vec<(&RustType, (Vec<_>, Vec<_>))> = self
-            .all_contexts
-            .values()
+            .output_contexts()
             // each context has types
             .flat_map(|c| c.typedef_types.values())
             // filter out types that have no feature
@@ -322,16 +329,19 @@ impl RustContextCollection {
             .sorted()
             .join("\n");
 
-        let mut cargo_config =
-            match std::fs::read_to_string("./cordl_internals_rs/Cargo_template.toml") {
-                Ok(content) => content,
-                Err(_) => {
-                    eprintln!("Failed to load file `./cordl_internals_rs/Cargo_template.toml`");
-                    return Err(color_eyre::eyre::eyre!("Failed to load Cargo template"));
-                }
-            };
-
-        cargo_config = cargo_config.replace("#cordl_features", &feature_blocks);
+        #[cfg(feature = "il2cpp_v39")]
+        let version = "il2cpp_v39";
+        #[cfg(feature = "il2cpp_v31")]
+        let version = "il2cpp_v31";
+        #[cfg(feature = "il2cpp_v29")]
+        let version = "il2cpp_v29";
+        let cargo_config = include_str!("../../../cordl_internals_rs/Cargo_template.toml")
+            .replace("#il2cpp_version", version)
+            .replace("#cordl_features", &feature_blocks);
+        std::fs::write(
+            config.cargo_config.with_file_name("rust-toolchain.toml"),
+            include_str!("../../../cordl_internals_rs/rust-toolchain.toml"),
+        )?;
 
         let mut file = File::create(&config.cargo_config)?;
         file.write_all(cargo_config.as_bytes())?;
@@ -404,7 +414,7 @@ impl RustContextCollection {
         writeln!(
             buf_writer,
             "
-        #![feature(inherent_associated_types)]  
+        #![feature(inherent_associated_types)]
 
         #![allow(clippy::all)]
         #![allow(unused)]
@@ -415,15 +425,44 @@ impl RustContextCollection {
         #![allow(bad_style)]
         #![allow(clippy::module_name_repetitions)]
         #![allow(clippy::similar_names)]
-        #![allow(clippy::case_sensitive_file_name)]
         #![allow(clippy::enum_variant_names)]
-        #![allow(clippy::large_enum_variant)]
-        "
+        #![allow(clippy::large_enum_variant)]"
         )?;
         buf_writer.flush()?;
 
         make_mod_dir(&config.source_path, "lib.rs")?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brocolib::global_metadata::TypeDefinitionIndex;
+
+    #[test]
+    fn duplicate_modules_use_metadata_order() {
+        let mut collection = RustContextCollection::default();
+        for index in [10, 3, 7] {
+            let path = if index == 7 { "Other" } else { "Shared" };
+            collection.all_contexts.insert(
+                TypeDefinitionIndex::new(index).into(),
+                RustContext {
+                    fundamental_path: path.into(),
+                    typedef_types: HashMap::new(),
+                    typealias_types: HashSet::new(),
+                },
+            );
+        }
+
+        let mut contexts = collection.output_contexts();
+        let first = &collection.all_contexts[&TypeDefinitionIndex::new(3).into()];
+        assert!(std::ptr::eq(contexts.next().unwrap(), first));
+        assert_eq!(
+            contexts.next().unwrap().fundamental_path,
+            std::path::Path::new("Other")
+        );
+        assert!(contexts.next().is_none());
     }
 }

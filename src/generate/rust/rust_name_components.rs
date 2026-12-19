@@ -5,7 +5,7 @@ use syn::parse_quote;
 
 use crate::data::name_components::NameComponents;
 
-use super::rust_members::RustGeneric;
+use super::{config::RustGenerationConfig, rust_members::RustGeneric};
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Debug, Default, Hash, Clone)]
 pub struct RustNameComponents {
@@ -13,6 +13,8 @@ pub struct RustNameComponents {
     pub namespace: Option<String>,
     pub generics: Option<Vec<RustGeneric>>,
 
+    /// A replacement for a managed type whose generic arguments do not apply.
+    pub is_opaque: bool,
     pub is_ref: bool,
     pub is_dyn: bool,
     pub is_static_ref: bool,
@@ -21,6 +23,22 @@ pub struct RustNameComponents {
 }
 
 impl RustNameComponents {
+    // get_name_components already inherits the outer namespace and orders
+    // declaring types from outermost to innermost, even in a separate context.
+    pub fn for_definition(cs: &NameComponents, config: &RustGenerationConfig) -> Self {
+        let name = cs
+            .declaring_types
+            .iter()
+            .flatten()
+            .chain(std::iter::once(&cs.name))
+            .join("_");
+        Self {
+            name: config.name_rs(&name),
+            namespace: Some(config.namespace_rs(cs.namespace.as_deref().unwrap_or_default())),
+            ..Default::default()
+        }
+    }
+
     // TODO: Add setting for adding :: prefix
     // however, this cannot be allowed in all cases
     pub fn combine_all(&self) -> String {
@@ -73,15 +91,12 @@ impl RustNameComponents {
         RustNameComponents {
             namespace: Some("quest_hook::libil2cpp".to_owned()),
             name: "Gc".to_string(),
+            is_opaque: self.is_opaque,
             generics: Some(vec![RustGeneric {
                 name: self.with_no_prefix().combine_all(),
                 ..Default::default()
             }]),
-            is_ref: false,
-            is_ptr: false,
-            is_mut: false,
-            is_static_ref: false,
-            is_dyn: false,
+            ..Default::default()
         }
     }
 
@@ -282,5 +297,25 @@ impl From<String> for RustNameComponents {
             name: value,
             ..Default::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::generate::rust::config::STATIC_CONFIG;
+
+    #[test]
+    fn nested_types_keep_the_declaring_namespace_and_parent_order() {
+        let cs = NameComponents {
+            namespace: Some("BeatSaber.FeatureFlags".into()),
+            declaring_types: Some(vec!["FeatureConfiguration".into(), "Hardcoded".into()]),
+            name: "State".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            RustNameComponents::for_definition(&cs, &STATIC_CONFIG).combine_all(),
+            "crate::BeatSaber::FeatureFlags::FeatureConfiguration_Hardcoded_State"
+        );
     }
 }

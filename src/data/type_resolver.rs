@@ -32,8 +32,14 @@ pub enum TypeUsage {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ResolvedTypeData {
-    /// array of another type
+    /// A zero-based vector (`T[]`).
     Array(Box<ResolvedType>),
+
+    /// A bounded rank-one array (`T[*]`) or a rectangular array (`T[,]`, `T[,,]`, ...).
+    RankedArray {
+        element: Box<ResolvedType>,
+        rank: u32,
+    },
 
     /// generic instantiation of another type with args directly specified
     /// TypeDefinition + Generic Arguments
@@ -193,7 +199,7 @@ impl TypeResolver<'_, '_> {
             | Il2CppTypeEnum::I
             | Il2CppTypeEnum::U => self.resolve_ptr(typ_tag, declaring_cs_type, to_resolve, add_include),
 
-            // Single dimension array
+            // Zero-based vector
             Il2CppTypeEnum::Szarray => {
                 let generic = match to_resolve.data {
                     TypeData::TypeIndex(e) => {
@@ -211,11 +217,24 @@ impl TypeResolver<'_, '_> {
 
                 ResolvedTypeData::Array(Box::new(generic))
             }
-            // multi dimensional array
             Il2CppTypeEnum::Array => {
-                // FIXME: when stack further implements the TypeData::ArrayType we can actually implement this fully to be a multidimensional array, whatever that might mean
-                warn!("Multidimensional array was requested but this is not implemented, typ: {to_resolve:?}, instead returning Il2CppObject!");
-                ResolvedTypeData::Primitive(Il2CppTypeEnum::Object)
+                if let TypeData::ArrayType(index) = to_resolve.data
+                    && let Some(array) = metadata.metadata_registration.array_types.get(index)
+                    && array.rank > 0
+                {
+                    ResolvedTypeData::RankedArray {
+                        element: Box::new(self.resolve_type(
+                            declaring_cs_type,
+                            array.elem_ty,
+                            typ_usage,
+                            add_include,
+                        )),
+                        rank: u32::from(array.rank),
+                    }
+                } else {
+                    warn!("Unsupported array {to_resolve:?}, falling back to Il2CppObject");
+                    ResolvedTypeData::Primitive(Il2CppTypeEnum::Object)
+                }
             }
             //
             Il2CppTypeEnum::Mvar => match to_resolve.data {

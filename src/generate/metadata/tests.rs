@@ -107,6 +107,53 @@ fn v39_enum_inheritance_and_layout() {
 
 #[test]
 #[ignore = "requires Unity 6.3 v39 global-metadata.dat and libil2cpp.so in the working directory"]
+fn v39_vector_and_ranked_array_return_types() {
+    use crate::data::type_resolver::{ResolvedTypeData, TypeResolver, TypeUsage};
+    use crate::generate::{cs_context_collection::TypeContextCollection, cs_type::CsType};
+
+    let global = fs::read("global-metadata.dat").expect("read global-metadata.dat");
+    let library = fs::read("libil2cpp.so").expect("read libil2cpp.so");
+    let parsed = brocolib::Metadata::parse(&global, &library).expect("parse v39 metadata");
+    let metadata = fixture_metadata(&parsed);
+    let collection = TypeContextCollection::new();
+    let resolver = TypeResolver {
+        cordl_metadata: &metadata,
+        collection: &collection,
+    };
+    let return_type = |namespace: &str, class: &str, name: &str| {
+        let tdi = find_type(&parsed, namespace, class);
+        let mut ty = CsType::make_cs_type(&metadata, tdi, tdi.into()).unwrap();
+        let index = parsed.global_metadata.type_definitions[tdi]
+            .methods(&parsed)
+            .iter()
+            .find(|method| method.name(&parsed) == name)
+            .unwrap_or_else(|| panic!("missing {class}.{name}"))
+            .return_type
+            .idx();
+        resolver
+            .resolve_type(&mut ty, index, TypeUsage::ReturnType, true)
+            .data
+    };
+
+    let ResolvedTypeData::Array(element) = return_type("System", "String", "ToCharArray") else {
+        panic!("String.ToCharArray should return char[]");
+    };
+    assert_eq!(
+        element.data,
+        ResolvedTypeData::Primitive(Il2CppTypeEnum::Char)
+    );
+
+    let ResolvedTypeData::RankedArray { element, rank } =
+        return_type("UnityEngine", "TerrainData", "GetHeights")
+    else {
+        panic!("TerrainData.GetHeights should return float[,]");
+    };
+    assert_eq!(rank, 2);
+    assert_eq!(element.data, ResolvedTypeData::Primitive(Il2CppTypeEnum::R4));
+}
+
+#[test]
+#[ignore = "requires Unity 6.3 v39 global-metadata.dat and libil2cpp.so in the working directory"]
 fn v39_readonly_quaternion_parameters() {
     use crate::data::type_resolver::{ResolvedTypeData, TypeResolver};
     use crate::generate::{cs_context_collection::TypeContextCollection, cs_type::CsType};

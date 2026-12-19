@@ -4,8 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-quest_hook = { git = "https://github.com/QuestPackageManager/quest-hook-rs.git", features = ["il2cpp_v31"] }
-# quest_hook = { path = "../../quest-hook-rs", features = ["il2cpp_v31"]}
+quest_hook = { git = "https://github.com/QuestPackageManager/quest-hook-rs.git", default-features = false, features = ["util", "cache", "#il2cpp_version", "bindgen", "inline_hook", "retour"] }
 
 [lib]
 

@@ -216,6 +216,7 @@ fn mentions_identifier(haystack: &str, ident: &str) -> bool {
 fn constraint_tags(ty: &ResolvedType) -> Box<dyn Iterator<Item = CsTypeTag> + '_> {
     match &ty.data {
         ResolvedTypeData::Array(inner)
+        | ResolvedTypeData::RankedArray { element: inner, .. }
         | ResolvedTypeData::Ptr(inner)
         | ResolvedTypeData::ByRef(inner)
         | ResolvedTypeData::ByRefConst(inner) => constraint_tags(inner),

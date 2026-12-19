@@ -30,6 +30,12 @@ impl JsonNameResolver<'_, '_> {
                     ..Default::default()
                 }
             }
+            ResolvedTypeData::RankedArray { element, rank } => NameComponents {
+                name: "RankedArray".into(),
+                namespace: Some("".into()),
+                generics: Some(vec![self.resolve_name(element).combine_all(), rank.to_string()]),
+                ..Default::default()
+            },
             ResolvedTypeData::GenericInst(resolved_type, vec) => {
                 let type_def_name_components = self.resolve_name(resolved_type);
                 let generic_types_formatted = vec

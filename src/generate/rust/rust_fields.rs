@@ -1,7 +1,7 @@
 use brocolib::{global_metadata::TypeDefinitionIndex, runtime_metadata::Il2CppTypeEnum};
 use itertools::Itertools;
 use log::warn;
-use quote::{format_ident, quote};
+use quote::{ToTokens, format_ident, quote};
 use syn::parse_quote;
 
 use crate::{
@@ -295,24 +295,24 @@ fn cs_value_to_rust_expr(value: &CsValue) -> syn::Expr {
             f if f.is_finite() => parse_quote! { #f },
             f if f.is_infinite() => {
                 if f.is_sign_positive() {
-                    parse_quote! { std::f32::INFINITY }
+                    parse_quote! { f32::INFINITY }
                 } else {
-                    parse_quote! { std::f32::NEG_INFINITY }
+                    parse_quote! { f32::NEG_INFINITY }
                 }
             }
-            f if f.is_nan() => parse_quote! { std::f64::NAN },
+            f if f.is_nan() => parse_quote! { f32::NAN },
             _ => panic!("Unexpected f32 value: {}", f),
         },
         CsValue::F64(f) => match f {
             f if f.is_finite() => parse_quote! { #f },
             f if f.is_infinite() => {
                 if f.is_sign_positive() {
-                    parse_quote! { std::f64::INFINITY }
+                    parse_quote! { f64::INFINITY }
                 } else {
-                    parse_quote! { std::f64::NEG_INFINITY }
+                    parse_quote! { f64::NEG_INFINITY }
                 }
             }
-            f if f.is_nan() => parse_quote! { std::f64::NAN },
+            f if f.is_nan() => parse_quote! { f64::NAN },
             _ => panic!("Unexpected f64 value: {}", f),
         },
         CsValue::Null => parse_quote! { Default::default() },
@@ -383,7 +383,7 @@ pub(crate) fn handle_const_fields(
         // enums cannot have multiple entries with the same value
         for f in fields
             .into_iter()
-            .unique_by(|f| f.1.value.as_ref().unwrap().to_string())
+            .unique_by(|f| f.0.value.to_token_stream().to_string())
         {
             cpp_type.constants.push(f.0.into());
         }
@@ -573,5 +573,16 @@ fn make_rust_field(
         field_type: field_type.wrap_by_gc().to_type_token(),
         visibility: Visibility::Public,
         offset: f.offset.unwrap_or_default(),
+    }
+}
+
+#[test]
+fn nan_preserves_constant_width() {
+    for (value, ty) in [
+        (CsValue::F32(f32::NAN), "f32"),
+        (CsValue::F64(f64::NAN), "f64"),
+    ] {
+        let expr = cs_value_to_rust_expr(&value);
+        assert_eq!(expr.to_token_stream().to_string(), format!("{ty} :: NAN"));
     }
 }

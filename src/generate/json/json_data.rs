@@ -15,6 +15,10 @@ pub enum JsonTypeTag {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum JsonResolvedTypeData {
     Array(Box<JsonResolvedTypeData>),
+    RankedArray {
+        element: Box<JsonResolvedTypeData>,
+        rank: u32,
+    },
     GenericInst(Box<JsonResolvedTypeData>, Vec<(JsonResolvedTypeData, bool)>),
     GenericArg(u32, u16),            // points to class generic
     GenericMethodArg(u32, u32, u16), // points to method generic
@@ -32,6 +36,10 @@ impl From<ResolvedType> for JsonResolvedTypeData {
             ResolvedTypeData::Array(inner) => {
                 JsonResolvedTypeData::Array(Box::new((*inner).into()))
             }
+            ResolvedTypeData::RankedArray { element, rank } => JsonResolvedTypeData::RankedArray {
+                element: Box::new((*element).into()),
+                rank,
+            },
             ResolvedTypeData::GenericInst(inner, args) => JsonResolvedTypeData::GenericInst(
                 Box::new((*inner).into()),
                 args.into_iter().map(|(arg, b)| (arg.into(), b)).collect(),
@@ -320,4 +328,34 @@ pub enum JsonValue {
     },
 
     Null,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vector_and_ranked_array_json_preserve_their_shape() {
+        let element = ResolvedType {
+            ty: 0,
+            data: ResolvedTypeData::Primitive(Il2CppTypeEnum::R4),
+        };
+        let encode = |data| {
+            serde_json::to_value(JsonResolvedTypeData::from(ResolvedType { ty: 1, data })).unwrap()
+        };
+
+        assert_eq!(
+            encode(ResolvedTypeData::Array(Box::new(element.clone()))),
+            serde_json::json!({"Array": {"Primitive": "R4"}})
+        );
+        for rank in [1, 2, 3] {
+            assert_eq!(
+                encode(ResolvedTypeData::RankedArray {
+                    element: Box::new(element.clone()),
+                    rank,
+                }),
+                serde_json::json!({"RankedArray": {"element": {"Primitive": "R4"}, "rank": rank}})
+            );
+        }
+    }
 }
