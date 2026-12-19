@@ -8,6 +8,12 @@ quest_hook = { git = "https://github.com/QuestPackageManager/quest-hook-rs.git",
 
 [lib]
 
+# Dependents use a small part of these bindings, so rustc can put off generating
+# code for functions until they are called. Cargo ignores this unless the build
+# passes -Zprofile-hint-mostly-unused.
+[hints]
+mostly-unused = true
+
 [features]
 default = []
 derive_Debug = []
