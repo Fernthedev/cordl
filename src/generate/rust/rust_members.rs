@@ -193,7 +193,11 @@ impl RustFunction {
         };
 
         if let Some(body) = &self.body {
+            // Each body is one short glue call. `#[inline]` makes rustc
+            // compile a method only in the crates that call it, not for
+            // every enabled type in the bindings crate.
             tokens = quote! {
+                #[inline]
                 #tokens {
                     #(#body)*
                 }
