@@ -172,7 +172,7 @@ impl RustType {
                 .iter()
                 .map(|arg| RustGeneric {
                     name: arg.name.to_string(),
-                    bounds: vec!["quest_hook::libil2cpp::Type".to_string()],
+                    bounds: vec!["__il::Type".to_string()],
                 })
                 .collect_vec()
         });
@@ -264,8 +264,8 @@ impl RustType {
                 RustFunction {
                     name: format_ident!("try_cast"),
                     body: Some(parse_quote! {
-                        match <Self as quest_hook::libil2cpp::Type>::class().is_assignable_from(object.class()) {
-                            true => Some(unsafe { &*(object as *const quest_hook::libil2cpp::Il2CppObject as *const Self) }),
+                        match <Self as __il::Type>::class().is_assignable_from(object.class()) {
+                            true => Some(unsafe { &*(object as *const __il::Il2CppObject as *const Self) }),
                             false => None,
                         }
                     }),
@@ -277,7 +277,7 @@ impl RustType {
                     feature: None,
                     params: vec![RustParam {
                         name: format_ident!("object"),
-                        param_type: parse_quote!(&quest_hook::libil2cpp::Il2CppObject),
+                        param_type: parse_quote!(&__il::Il2CppObject),
                     }],
                     return_type: Some(parse_quote!(Option<&Self>)),
                     visibility: Visibility::Public,
@@ -288,9 +288,9 @@ impl RustType {
                 RustFunction {
                     name: format_ident!("try_cast_mut"),
                     body: Some(parse_quote! {
-                        let __cordl_matches = <Self as quest_hook::libil2cpp::Type>::class().is_assignable_from(object.class());
+                        let __cordl_matches = <Self as __il::Type>::class().is_assignable_from(object.class());
                         match __cordl_matches {
-                            true => Some(unsafe { &mut *(object as *mut quest_hook::libil2cpp::Il2CppObject as *mut Self) }),
+                            true => Some(unsafe { &mut *(object as *mut __il::Il2CppObject as *mut Self) }),
                             false => None,
                         }
                     }),
@@ -302,7 +302,7 @@ impl RustType {
                     feature: None,
                     params: vec![RustParam {
                         name: format_ident!("object"),
-                        param_type: parse_quote!(&mut quest_hook::libil2cpp::Il2CppObject),
+                        param_type: parse_quote!(&mut __il::Il2CppObject),
                     }],
                     return_type: Some(parse_quote!(Option<&mut Self>)),
                     visibility: Visibility::Public,
@@ -377,7 +377,7 @@ impl RustType {
 
         let parent = RustNameComponents {
             name: "Il2CppObject".to_string(),
-            namespace: Some("quest_hook::libil2cpp".to_string()),
+            namespace: Some("__il".to_string()),
             ..Default::default()
         };
         let parent_field = RustField {
@@ -510,7 +510,6 @@ impl RustType {
         for i in interfaces {
             let self_ident = self.rs_name_components.to_type_path_token();
 
-            let generics = self.get_generics(0);
 
             let interface = name_resolver.resolve_name(self, i, TypeUsage::TypeName, true, false);
             let interface_ident = interface.to_type_path_token();
@@ -525,33 +524,16 @@ impl RustType {
             // of `Self` for them.
             let target: syn::Type = match self.is_reference_type {
                 true => parse_quote!(#self_ident),
-                false => parse_quote!(quest_hook::libil2cpp::BoxedValue<#self_ident>),
+                false => parse_quote!(__il::BoxedValue<#self_ident>),
             };
-            let impl_data: Vec<syn::Stmt> = parse_quote! {
-                unsafe { std::mem::transmute(self) }
-            };
-            let as_ref = RustTraitImpl {
+            let macro_generics = self.macro_generics();
+            let iface = RustTraitImpl {
                 name: interface.combine_all(),
-                impl_data: parse_quote! {
-                    impl #generics AsRef<#interface_ident> for #target {
-                        fn as_ref(&self) -> & #interface_ident {
-                            #(#impl_data)*
-                        }
-                    }
+                impl_data: quote! {
+                    cordl_iface!(#macro_generics #target => #interface_ident);
                 },
             };
-            let as_mut = RustTraitImpl {
-                name: interface.combine_all(),
-                impl_data: parse_quote! {
-                    impl #generics AsMut<#interface_ident> for #target {
-                        fn as_mut(&mut self) -> &mut #interface_ident {
-                            #(#impl_data)*
-                        }
-                    }
-                },
-            };
-            self.traits.push(as_ref.into());
-            self.traits.push(as_mut.into());
+            self.traits.push(iface.into());
         }
     }
 
@@ -577,9 +559,7 @@ impl RustType {
 
             let m_name_rs = unique_name(&mut used, m_name_rs);
             let params = self.make_parameters(&c.parameters, name_resolver, config);
-            let param_names = params.iter().map(|p| &p.name).collect_vec();
-            let param_types = params.iter().map(|p| &p.param_type).collect_vec();
-            let n = params.len();
+            let param_names = params.iter().map(|p| &p.name);
 
             let generics = c
                 .generic_container
@@ -588,29 +568,18 @@ impl RustType {
                     t.just_names()
                         .map(|g| RustGeneric {
                             name: g.clone(),
-                            bounds: vec!["quest_hook::libil2cpp::Type".to_string()],
+                            bounds: vec!["__il::Type".to_string()],
                         })
                         .collect_vec()
                 })
                 .unwrap_or_default();
-            let g_ty = Self::generics_tuple_type(&generics);
-
-            let lookup = Self::method_lookup(
-                self.rs_name_components.generics.is_some(),
-                &generics,
-                parse_quote! {
-                    <Self as quest_hook::libil2cpp::Type>::class()
-                        .find_method::<(#(#param_types),*), #g_ty, (), #n>(".ctor")
-                        .unwrap_or_else(|e| panic!("no matching constructor found for {}(...) Cause: {e:?}",
-                            <Self as quest_hook::libil2cpp::Type>::class()))
-                },
-            );
+            let g = Self::call_generics(&generics);
+            let kind = match self.rs_name_components.generics.is_some() || !generics.is_empty() {
+                true => format_ident!("gnew"),
+                false => format_ident!("new"),
+            };
             let body: Vec<syn::Stmt> = parse_quote! {
-                let __cordl_object: &mut Self = <Self as quest_hook::libil2cpp::Type>::class().instantiate();
-                let __cordl_ctor = #lookup;
-                let _cordl_ctor_ret: () = unsafe { __cordl_ctor.invoke_unchecked(&mut *__cordl_object, (#(#param_names),*))? };
-
-                Ok(__cordl_object.into())
+                cordl_call!(#kind #g (#(#param_names),*))
             };
 
             let combined_generics = self
@@ -642,7 +611,7 @@ impl RustType {
                 feature: None,
 
                 return_type: Some(parse_quote!(
-                    quest_hook::libil2cpp::Result<quest_hook::libil2cpp::Gc<Self>>
+                    __il::Result<__il::Gc<Self>>
                 )),
                 visibility: (Visibility::Public),
             };
@@ -745,12 +714,10 @@ impl RustType {
                     .resolve_name(self, &m.return_type, TypeUsage::ReturnType, true, true)
                     .wrap_by_gc();
                 let m_ret_ty_ident = m_ret_ty.to_type_token();
-                let m_result_ty: syn::Type =
-                    parse_quote!(quest_hook::libil2cpp::Result<#m_ret_ty_ident>);
+                let m_result_ty: syn::Type = parse_quote!(__il::Result<#m_ret_ty_ident>);
 
                 let params = self.make_parameters(&m.parameters, name_resolver, config);
                 let param_names = params.iter().map(|p| &p.name);
-                let param_types = params.iter().map(|p| &p.param_type);
 
                 let method_generics = m
                     .generic_container
@@ -767,14 +734,7 @@ impl RustType {
                     })
                     .unwrap_or_default();
 
-                let body = self.make_method_body(
-                    m,
-                    m_name,
-                    param_types,
-                    param_names,
-                    m_ret_ty_ident,
-                    &method_generics,
-                );
+                let body = self.make_method_body(m, m_name, param_names, &method_generics);
 
                 let combined_generics = self
                     .rs_name_components
@@ -820,106 +780,41 @@ impl RustType {
         parse_quote!( (#(#idents),*) )
     }
 
-    // A static inside a generic function is shared across all instantiations.
-    // Only use the single OnceLock fast path when the lookup is independent
-    // of both the enclosing type arguments and the method type arguments.
-    fn method_lookup(
-        generic_class: bool,
-        generics: &[RustGeneric],
-        lookup: syn::Expr,
-    ) -> syn::Expr {
-        if generic_class || !generics.is_empty() {
-            let args = Self::generics_tuple_type(generics);
-            parse_quote! {{
-                static METHOD: quest_hook::libil2cpp::GenericCache<quest_hook::libil2cpp::MethodInfo> =
-                    quest_hook::libil2cpp::GenericCache::new();
-                METHOD.get::<(Self, #args)>(|| #lookup)
-            }}
-        } else {
-            parse_quote! {{
-                static METHOD: std::sync::OnceLock<&'static quest_hook::libil2cpp::MethodInfo> =
-                    std::sync::OnceLock::new();
-                *METHOD.get_or_init(|| #lookup)
-            }}
-        }
-    }
-
-    fn class_fn_override(
-        namespace: &str,
-        class_name: &str,
-        generic_names: Option<Vec<syn::GenericArgument>>,
-    ) -> syn::ImplItemFn {
-        let lookup: syn::Expr = match &generic_names {
-            Some(names) => parse_quote! {
-                quest_hook::libil2cpp::Il2CppClass::find(#namespace, #class_name)
-                    .unwrap_or_else(|| panic!("Class {}.{} not found", #namespace, #class_name))
-                    .make_generic::<(#(#names),*)>()
-                    .unwrap_or_else(|e| panic!("failed to instantiate generic class {}.{}: {e:?}", #namespace, #class_name))
-                    .unwrap_or_else(|| panic!("generic class instantiation returned no class for {}.{}", #namespace, #class_name))
-            },
-            None => parse_quote! {
-                quest_hook::libil2cpp::Il2CppClass::find(#namespace, #class_name)
-                    .unwrap_or_else(|| panic!("Class {}.{} not found", #namespace, #class_name))
-            },
-        };
-
-        if generic_names.is_some() {
-            return parse_quote! {
-                fn class() -> &'static quest_hook::libil2cpp::Il2CppClass {
-                    static CLASS: quest_hook::libil2cpp::GenericCache<quest_hook::libil2cpp::Il2CppClass> =
-                        quest_hook::libil2cpp::GenericCache::new();
-                    CLASS.get::<Self>(|| #lookup)
-                }
-            };
-        }
-        parse_quote! {
-            fn class() -> &'static quest_hook::libil2cpp::Il2CppClass {
-                static CLASS: ::std::sync::OnceLock<&'static quest_hook::libil2cpp::Il2CppClass> = ::std::sync::OnceLock::new();
-                CLASS.get_or_init(|| #lookup)
-            }
-        }
-    }
-
     /// Bounds required on a generic type argument passed by value across the quest_hook FFI
     /// boundary (as a method/constructor argument or return value).
     fn with_arg_bounds(mut g: RustGeneric) -> RustGeneric {
-        g.bounds.extend([
-            "quest_hook::libil2cpp::Type".to_string(),
-            "quest_hook::libil2cpp::Argument".to_string(),
-            "quest_hook::libil2cpp::Returned".to_string(),
-        ]);
+        // `CordlArg` is `Type + Argument + Returned`, from the glue.
+        g.bounds = vec!["CordlArg".to_string()];
         g
     }
 
+    /// Builds the `<G>` argument of `cordl_call!`: nothing for no generics,
+    /// a bare type for one, or a tuple for several, matching
+    /// [`Self::generics_tuple_type`].
+    fn call_generics(generics: &[RustGeneric]) -> Option<TokenStream> {
+        if generics.is_empty() {
+            return None;
+        }
+        let g_ty = Self::generics_tuple_type(generics);
+        Some(quote!(<#g_ty>))
+    }
+
+    /// The body of a generated method: one `cordl_call!` from the glue in
+    /// `cordl_internals_rs/cordl_glue.rs`.
     fn make_method_body<'a>(
         &self,
         m: &CsMethod,
         m_name: &String,
-        param_types: impl Iterator<Item = &'a syn::Type>,
         param_names: impl Iterator<Item = &'a syn::Ident>,
-        m_ret_ty: syn::Type,
         method_generics: &[RustGeneric],
     ) -> Vec<syn::Stmt> {
-        let param_types = param_types.collect_vec();
-        let n = param_types.len();
-
-        let method_name = format_ident!("cordl_method_info");
-        let g_ty = Self::generics_tuple_type(method_generics);
-        let is_generic = !method_generics.is_empty();
-
-        let instantiate_generic: Option<syn::Expr> = is_generic.then(|| {
-            parse_quote! {
-                __cordl_base_method
-                    .make_generic::<#g_ty>()
-                    .unwrap_or_else(|e| panic!("failed to instantiate generic method {}: {e:?}", #m_name))
-                    .unwrap_or_else(|| panic!("generic method instantiation returned no method for {}", #m_name))
-            }
-        });
+        let args = quote!((#(#param_names),*));
+        let g = Self::call_generics(method_generics);
 
         // instance methods declared on an interface, or virtual/abstract (and not final),
         // must be resolved against the vtable slot of the *actual* runtime class of `self`
         // every call - the concrete override can differ per subclass, so (unlike the
-        // name+signature lookup below) this can never be cached in a `static`. Mirrors the
+        // name+signature lookup) this can never be cached in a `static`. Mirrors the
         // C++ backend's `should_resolve_slot` (src/generate/cpp/cpp_type.rs).
         let is_virtual = m.method_flags.contains(CSMethodFlags::VIRTUAL);
         let is_abstract = m.method_flags.contains(CSMethodFlags::ABSTRACT);
@@ -927,7 +822,7 @@ impl RustType {
         let should_resolve_slot =
             m.instance && (self.is_interface || ((is_virtual || is_abstract) && !is_final));
 
-        let get_method: Vec<syn::Stmt> = if should_resolve_slot {
+        if should_resolve_slot {
             let slot = m.method_data.slot.unwrap_or_else(|| {
                 panic!(
                     "virtual/interface method {} on {} has no vtable slot",
@@ -935,91 +830,29 @@ impl RustType {
                     self.rs_name()
                 )
             });
-
-            let resolved: syn::Expr = match &instantiate_generic {
-                Some(instantiate_generic) => instantiate_generic.clone(),
-                None => parse_quote!(__cordl_base_method),
-            };
+            let slot = proc_macro2::Literal::u16_unsuffixed(slot);
 
             // A value receiver is unboxed and has no object header or subclass.
-            let receiver_class: syn::Expr = if self.is_value_type {
-                parse_quote!(__cordl_declaring_class)
-            } else {
-                parse_quote!(quest_hook::libil2cpp::RefType::as_object(self).class())
+            let kind = match self.is_value_type {
+                true => format_ident!("vval"),
+                false => format_ident!("virt"),
             };
-            parse_quote! {
-                let __cordl_declaring_class = <Self as quest_hook::libil2cpp::Type>::class();
-                let __cordl_self_class = #receiver_class;
-                let __cordl_base_method: &'static quest_hook::libil2cpp::MethodInfo = __cordl_self_class
-                    .find_method_by_vtable(__cordl_declaring_class, #slot)
-                    .unwrap_or_else(|| panic!("no vtable method found for slot {} of {}", #slot, #m_name));
-                let #method_name: &'static quest_hook::libil2cpp::MethodInfo = #resolved;
-            }
-        } else {
-            let find_call: syn::Expr = match m.instance {
-                true => parse_quote! {
-                    <Self as quest_hook::libil2cpp::Type>::class()
-                        .find_method::<(#(#param_types),*), #g_ty, #m_ret_ty, #n>(#m_name)
-                        .unwrap_or_else(|e| {
-                            panic!(
-                                "no matching methods found for non-void {}.{}({}) Cause: {e:?}",
-                                <Self as quest_hook::libil2cpp::Type>::class(),
-                                #m_name,
-                                #n
-                            )
-                        })
-                },
-                false => parse_quote! {
-                    <Self as quest_hook::libil2cpp::Type>::class()
-                        .find_static_method::<(#(#param_types),*), #g_ty, #m_ret_ty, #n>(#m_name)
-                        .unwrap_or_else(|e| {
-                            panic!(
-                                "no matching methods found for non-void {}.{}({}) Cause: {e:?}",
-                                <Self as quest_hook::libil2cpp::Type>::class(),
-                                #m_name,
-                                #n
-                            )
-                        })
-                },
+            return parse_quote! {
+                cordl_call!(#kind #g #slot, #m_name, self, #args)
             };
+        }
 
-            let resolved: syn::Expr = match &instantiate_generic {
-                Some(instantiate_generic) => instantiate_generic.clone(),
-                None => parse_quote!(__cordl_base_method),
-            };
+        // A static inside a generic function is shared across all instantiations.
+        // Only use the single-entry cache when the lookup is independent of both
+        // the enclosing type arguments and the method type arguments.
+        let cached_per_instantiation =
+            self.rs_name_components.generics.is_some() || !method_generics.is_empty();
 
-            let lookup = Self::method_lookup(
-                self.rs_name_components.generics.is_some(),
-                method_generics,
-                parse_quote! {{
-                    let __cordl_base_method: &'static quest_hook::libil2cpp::MethodInfo = #find_call;
-                    #resolved
-                }},
-            );
-            parse_quote! {
-                let #method_name: &'static quest_hook::libil2cpp::MethodInfo = #lookup;
-            }
-        };
-
-        let invoke_call: Vec<syn::Stmt> = match m.instance {
-            true => parse_quote! {
-                #(#get_method)*
-
-                let __cordl_ret: #m_ret_ty = unsafe { #method_name.invoke_unchecked(self, ( #(#param_names),* ))? };
-
-                Ok(__cordl_ret.into())
-            },
-            false => parse_quote! {
-                #(#get_method)*
-
-                let __cordl_ret: #m_ret_ty = unsafe { #method_name.invoke_unchecked((), ( #(#param_names),* ))? };
-
-                Ok(__cordl_ret.into())
-            },
-        };
-
-        parse_quote! {
-            #(#invoke_call)*
+        match (m.instance, cached_per_instantiation) {
+            (true, false) => parse_quote! { cordl_call!(inst #g #m_name, self, #args) },
+            (true, true) => parse_quote! { cordl_call!(ginst #g #m_name, self, #args) },
+            (false, false) => parse_quote! { cordl_call!(stat #g #m_name, #args) },
+            (false, true) => parse_quote! { cordl_call!(gstat #g #m_name, #args) },
         }
     }
 
@@ -1134,8 +967,6 @@ impl RustType {
         let name_ident = self.rs_name_components.clone().to_name_ident();
         let path_ident = self.rs_name_components.to_type_path_token();
 
-        let generics = self.get_generics(0);
-        let generics_names = self.get_generics_unbound(0);
 
         let fields = self.fields.iter().map(|f| {
             let f_name = format_ident!(r#"{}"#, f.name);
@@ -1185,25 +1016,11 @@ impl RustType {
         // add Deref for parent
         if let Some(parent) = &self.parent {
             let parent_name = parent.clone().to_type_path_token();
-            let parent_field_ident = format_ident!(r#"{}"#, PARENT_FIELD);
 
+            let macro_generics = self.macro_generics();
             tokens.extend(quote! {
-            #impl_feature
-            impl #generics std::ops::Deref for #path_ident {
-                type Target = #parent_name;
-
-                fn deref(&self) -> &<Self as std::ops::Deref>::Target {
-                    unsafe {&self.#parent_field_ident}
-                }
-            }
-
-            #impl_feature
-            impl #generics std::ops::DerefMut for #path_ident {
-                fn deref_mut(&mut self) -> &mut <Self as std::ops::Deref>::Target {
-                    unsafe{ &mut self.#parent_field_ident }
-                }
-            }
-
+                #impl_feature
+                cordl_deref!(#macro_generics #path_ident => #parent_name);
             });
         }
 
@@ -1308,8 +1125,6 @@ impl RustType {
     }
 
     fn write_value_type(&self, writer: &mut Writer, config: &RustGenerationConfig) -> Result<()> {
-        let generics = self.get_generics(0);
-        let generic_names = self.get_generics_unbound(0);
 
         let name_ident = self.rs_name_components.clone().to_name_ident();
         let path_ident = self.rs_name_components.to_type_path_token();
@@ -1339,8 +1154,8 @@ impl RustType {
             .remove_namespace()
             .combine_all();
 
-        let quest_hook_path: syn::Path = parse_quote!(quest_hook::libil2cpp);
         let impl_value = self.implement_value_type();
+        let macro_generics = self.macro_generics();
 
         let feature = self.self_def_feature.as_ref().map(|f| f.to_token_stream());
         let mapped_feature_derive =
@@ -1359,17 +1174,7 @@ impl RustType {
 
             // implement ThisArgument for value types
             #feature
-            unsafe impl #generics #quest_hook_path::ThisArgument for #path_ident {
-                type Type = Self;
-
-                fn matches_method(method: &#quest_hook_path::MethodInfo) -> bool {
-                    <Self as #quest_hook_path::Type>::matches_this_argument(method)
-                }
-
-                fn invokable(&mut self) -> *mut std::ffi::c_void {
-                    < &mut Self as #quest_hook_path::ThisArgument >::invokable(&mut &mut *self)
-                }
-            }
+            cordl_this_arg!(#macro_generics #path_ident);
         };
 
         writer.write_pretty_tokens(tokens)?;
@@ -1474,10 +1279,10 @@ impl RustType {
             .traits
             .iter()
             .sorted_by(|a, b| a.name.cmp(&b.name))
-            .map(|t| -> syn::ItemImpl {
+            .map(|t| {
                 let impl_data = &t.impl_data;
 
-                parse_quote! {
+                quote! {
                     #impl_feature
                     #impl_data
                 }
@@ -1500,23 +1305,11 @@ impl RustType {
         // the identity impl if the parent field type *is* Il2CppObject) continues the chain, so
         // this only ever needs to delegate one level up, regardless of hierarchy depth.
         let impl_object_tokens: Option<TokenStream> = self.parent.as_ref().map(|_| {
-            let parent_field_ident = format_ident!(r#"{}"#, PARENT_FIELD);
-
+            let macro_generics = self.macro_generics();
             // TODO: Figure out if we use def/impl feature here
             quote! {
                 #def_feature
-                impl #generics AsRef<quest_hook::libil2cpp::Il2CppObject> for #path_ident {
-                    fn as_ref(&self) -> &quest_hook::libil2cpp::Il2CppObject {
-                        AsRef::<quest_hook::libil2cpp::Il2CppObject>::as_ref(&self.#parent_field_ident)
-                    }
-                }
-
-                #def_feature
-                impl #generics AsMut<quest_hook::libil2cpp::Il2CppObject> for #path_ident {
-                    fn as_mut(&mut self) -> &mut quest_hook::libil2cpp::Il2CppObject {
-                        AsMut::<quest_hook::libil2cpp::Il2CppObject>::as_mut(&mut self.#parent_field_ident)
-                    }
-                }
+                cordl_object!(#macro_generics #path_ident);
             }
         });
 
@@ -1538,8 +1331,6 @@ impl RustType {
         let name_ident = self.rs_name_components.clone().to_name_ident();
         let path_ident = self.rs_name_components.to_type_path_token();
 
-        let generics = self.get_generics(0);
-        let generics_names = self.get_generics_unbound(0);
 
         let fields = self.fields.iter().map(|f| {
             let f_name = format_ident!(r#"{}"#, f.name);
@@ -1567,7 +1358,6 @@ impl RustType {
             .remove_generics()
             .combine_all();
 
-        let quest_hook_path: syn::Path = parse_quote!(quest_hook::libil2cpp);
         let impl_ref = self.implement_reference_type();
 
         let def_feature = self.self_def_feature.as_ref().map(|f| f.to_token_stream());
@@ -1588,25 +1378,11 @@ impl RustType {
 
         if let Some(parent) = &self.parent {
             let parent_name = parent.clone().to_type_path_token();
-            let parent_field_ident = format_ident!(r#"{}"#, PARENT_FIELD);
 
+            let macro_generics = self.macro_generics();
             tokens.extend(quote! {
-            #impl_feature
-            impl #generics std::ops::Deref for #path_ident {
-                type Target = #parent_name;
-
-                fn deref(&self) -> &<Self as std::ops::Deref>::Target {
-                    unsafe {&self.#parent_field_ident}
-                }
-            }
-
-            #impl_feature
-            impl #generics std::ops::DerefMut for #path_ident {
-                fn deref_mut(&mut self) -> &mut <Self as std::ops::Deref>::Target {
-                    unsafe{ &mut self.#parent_field_ident }
-                }
-            }
-
+                #impl_feature
+                cordl_deref!(#macro_generics #path_ident => #parent_name);
             });
         }
 
@@ -1619,162 +1395,55 @@ impl RustType {
 
     pub(crate) fn classof_name(&self) -> String {
         format!(
-            "<{} as quest_hook::libil2cpp::Type>::class()",
+            "<{} as __il::Type>::class()",
             self.rs_name()
         )
     }
 
-    fn implement_reference_type(&self) -> syn::ItemImpl {
-        let namespace = self.cs_name_components.namespace.as_deref().unwrap_or("");
+    /// `[T, U]`, the generic parameter list the glue macros take.
+    fn macro_generics(&self) -> TokenStream {
+        let names = self
+            .rs_name_components
+            .generics
+            .iter()
+            .flatten()
+            .map(|g| format_ident!("{}", g.name));
+        quote!([#(#names),*])
+    }
+
+    /// The C# namespace and class name `Type::class` looks the class up by.
+    fn cs_class_lookup_names(&self) -> (String, String) {
+        let namespace = self.cs_name_components.namespace.clone().unwrap_or_default();
         let class_name = self
             .cs_name_components
             .clone()
             .remove_namespace()
             .remove_generics()
             .combine_all();
+        (namespace, class_name)
+    }
 
+    fn implement_reference_type(&self) -> TokenStream {
+        let (namespace, class_name) = self.cs_class_lookup_names();
         let self_item = self.rs_name_components.to_type_path_token();
-
-        let generics = self.get_generics(0);
-        let generic_names = self.get_generics_names_args(0);
-
-        let class_fn_override = Self::class_fn_override(namespace, &class_name, generic_names);
-
+        let generics = self.macro_generics();
         let feature = self.self_def_feature.as_ref().map(|f| f.to_token_stream());
 
-        parse_quote! {
-            // let quest_hook_path: syn::Path = parse_quote!(quest_hook::libil2cpp);
-            // #quest_hook_path::unsafe_impl_reference_type!(in #quest_hook_path for #path_ident => #cs_namespace.#cs_name_str #generics_names);
+        quote! {
             #feature
-            unsafe impl #generics quest_hook::libil2cpp::Type for #self_item {
-                type Held<'a> = ::std::option::Option<&'a mut Self>;
-                type HeldRaw = *mut Self;
-                const NAMESPACE: &'static str = #namespace;
-                const CLASS_NAME: &'static str = #class_name;
-
-                #class_fn_override
-
-                fn matches_reference_argument(ty: &quest_hook::libil2cpp::Il2CppType) -> bool {
-                    ty.class()
-                        .is_assignable_from(<Self as quest_hook::libil2cpp::Type>::class())
-                }
-                fn matches_value_argument(_: &quest_hook::libil2cpp::Il2CppType) -> bool {
-                    false
-                }
-                fn matches_reference_parameter(ty: &quest_hook::libil2cpp::Il2CppType) -> bool {
-                    <Self as quest_hook::libil2cpp::Type>::class().is_assignable_from(ty.class())
-                }
-                fn matches_value_parameter(_: &quest_hook::libil2cpp::Il2CppType) -> bool {
-                    false
-                }
-            }
+            cordl_ref_type!(#generics #self_item, #namespace, #class_name);
         }
     }
 
     fn implement_value_type(&self) -> TokenStream {
-        let namespace = self.cs_name_components.namespace.as_deref().unwrap_or("");
-        let class_name = self
-            .cs_name_components
-            .clone()
-            .remove_namespace()
-            .remove_generics()
-            .combine_all();
-
-        let generics = self.get_generics(0);
-        let generic_names = self.get_generics_names_args(0);
-
+        let (namespace, class_name) = self.cs_class_lookup_names();
         let self_item = self.rs_name_components.to_type_path_token();
-
-        let class_fn_override =
-            Self::class_fn_override(namespace, &class_name, generic_names.clone());
-
+        let generics = self.macro_generics();
         let feature = self.self_def_feature.as_ref().map(|f| f.to_token_stream());
 
-        parse_quote! {
-
-            // #quest_hook_path::unsafe_impl_value_type!(in #quest_hook_path for #path_ident => #cs_namespace.#cs_name_str #generic_names);
+        quote! {
             #feature
-            unsafe impl #generics quest_hook::libil2cpp::Type for #self_item {
-                type Held<'a>  = Self;
-                type HeldRaw = Self;
-                const NAMESPACE: &'static str = #namespace;
-                const CLASS_NAME: &'static str = #class_name;
-
-                #class_fn_override
-
-                fn matches_value_argument(ty: &quest_hook::libil2cpp::Il2CppType) -> bool {
-                    !ty.is_ref()&&ty.class().is_assignable_from(<Self as quest_hook::libil2cpp::Type> ::class())
-                }
-                fn matches_reference_argument(ty: &quest_hook::libil2cpp::Il2CppType) -> bool {
-                    ty.is_ref()&&ty.class().is_assignable_from(<Self as quest_hook::libil2cpp::Type> ::class())
-                }
-                fn matches_value_parameter(ty: &quest_hook::libil2cpp::Il2CppType) -> bool {
-                    !ty.is_ref()&& <Self as quest_hook::libil2cpp::Type> ::class().is_assignable_from(ty.class())
-                }
-                fn matches_reference_parameter(ty: &quest_hook::libil2cpp::Il2CppType) -> bool {
-                    ty.is_ref()&& <Self as quest_hook::libil2cpp::Type> ::class().is_assignable_from(ty.class())
-                }
-
-            }
-            #feature
-            unsafe impl #generics quest_hook::libil2cpp::Argument for #self_item{
-                type Type = Self;
-                fn matches(ty: &quest_hook::libil2cpp::Il2CppType) -> bool {
-                    <Self as quest_hook::libil2cpp::Type> ::matches_value_argument(ty)
-                }
-                fn class() -> &'static quest_hook::libil2cpp::Il2CppClass {
-                    <Self as quest_hook::libil2cpp::Type>::class()
-                }
-                fn invokable(&mut self) ->  *mut ::std::ffi::c_void {
-                    self as *mut Self as *mut ::std::ffi::c_void
-                }
-
-            }
-            #feature
-            unsafe impl #generics quest_hook::libil2cpp::Parameter for #self_item{
-                type Actual = Self;
-                fn matches(ty: &quest_hook::libil2cpp::Il2CppType) -> bool {
-                    <Self as quest_hook::libil2cpp::Type> ::matches_value_parameter(ty)
-                }
-                fn class() -> &'static quest_hook::libil2cpp::Il2CppClass {
-                    <Self as quest_hook::libil2cpp::Type>::class()
-                }
-                fn from_actual(actual: <Self as quest_hook::libil2cpp::Parameter>::Actual) -> Self {
-                    actual
-                }
-                fn into_actual(self) -> <Self as quest_hook::libil2cpp::Parameter>::Actual {
-                    self
-                }
-
-            }
-            #feature
-            unsafe impl #generics quest_hook::libil2cpp::Returned for #self_item{
-                type Type = Self;
-                fn matches(ty: &quest_hook::libil2cpp::Il2CppType) -> bool {
-                    <Self as quest_hook::libil2cpp::Type> ::matches_returned(ty)
-                }
-                fn from_object(object:Option< &mut quest_hook::libil2cpp::Il2CppObject>) -> Self {
-                    unsafe {
-                        quest_hook::libil2cpp::raw::unbox(quest_hook::libil2cpp::WrapRaw::raw(object.unwrap()))
-                    }
-                }
-
-            }
-            #feature
-            unsafe impl #generics quest_hook::libil2cpp::Return for #self_item {
-                type Actual = Self;
-                fn matches(ty: &quest_hook::libil2cpp::Il2CppType) -> bool {
-                    <Self as quest_hook::libil2cpp::Type> ::matches_return(ty)
-                }
-                fn into_actual(self) -> <Self as quest_hook::libil2cpp::Return>::Actual {
-                    self
-                }
-                fn from_actual(actual: <Self as quest_hook::libil2cpp::Return>::Actual) -> Self {
-                    actual
-                }
-
-            }
-
+            cordl_value_type!(#generics #self_item, #namespace, #class_name);
         }
     }
 }
@@ -1822,31 +1491,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cache_selection_includes_the_closed_class_and_method() {
-        let method = |generic_class, args: &[RustGeneric]| {
-            RustType::method_lookup(generic_class, args, parse_quote!(resolve()))
-                .to_token_stream()
-                .to_string()
-                .replace(' ', "")
+    fn call_generics_match_the_generics_tuple() {
+        let call = |args: &[RustGeneric]| {
+            RustType::call_generics(args).map(|g| g.to_string().replace(' ', ""))
         };
-        assert!(method(false, &[]).contains("OnceLock"));
-        // Includes constructors and parameterless methods on a generic class.
-        assert!(method(true, &[]).contains("METHOD.get::<(Self,())>"));
+        assert_eq!(call(&[]), None);
+        assert_eq!(call(&[RustGeneric::from("T".to_owned())]).as_deref(), Some("<(T)>"));
         let args = [
             RustGeneric::from("T".to_owned()),
             RustGeneric::from("U".to_owned()),
         ];
-        assert!(method(false, &args).contains("METHOD.get::<(Self,(T,U))>"));
-        assert!(method(true, &args).contains("METHOD.get::<(Self,(T,U))>"));
+        assert_eq!(call(&args).as_deref(), Some("<(T,U)>"));
+    }
 
-        let class = RustType::class_fn_override("System", "List", Some(vec![parse_quote!(T)]));
-        assert!(
-            class
-                .to_token_stream()
-                .to_string()
-                .replace(' ', "")
-                .contains("CLASS.get::<Self>")
-        );
+    #[test]
+    fn glue_caches_generic_lookups_per_instantiation() {
+        // A static in a generic function is shared by all instantiations,
+        // so the glue must key generic lookups by the closed types.
+        for glue in [
+            include_str!("../../../cordl_internals_rs/glue/dev.rs"),
+            include_str!("../../../cordl_internals_rs/glue/release.rs"),
+        ] {
+            assert!(glue.contains("cache.lookup(TypeId::of::<(T, G)>()"));
+        }
     }
 
     #[test]

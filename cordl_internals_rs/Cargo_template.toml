@@ -22,5 +22,8 @@ derive_PartialEq = []
 derive_Eq = []
 derive_Default = []
 derive_Copy = []
+# Use the glue tuned for release builds in a debug build too. See
+# src/__cordl/mod.rs.
+release_glue = []
 
 #cordl_features

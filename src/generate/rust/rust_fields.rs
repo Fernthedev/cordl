@@ -429,7 +429,7 @@ fn handle_instance_fields(
 
             let size_field = RustField {
                 name: format_ident!("padding"),
-                field_type: parse_quote!(quest_hook::libil2cpp::ValueTypePadding<#size>),
+                field_type: parse_quote!(__il::ValueTypePadding<#size>),
                 visibility: Visibility::Private,
                 offset: 0,
             };

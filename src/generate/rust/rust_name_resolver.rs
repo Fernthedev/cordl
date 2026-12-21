@@ -50,7 +50,7 @@ impl<'b> RustNameResolver<'_, 'b> {
                 };
                 RustNameComponents {
                     name: name.into(),
-                    namespace: Some("quest_hook::libil2cpp".to_string()),
+                    namespace: Some("__il".to_string()),
                     generics: Some(generics),
                     is_ptr: true,
                     is_mut: true,
@@ -129,7 +129,7 @@ impl<'b> RustNameResolver<'_, 'b> {
                 // TODO: Ptr type
                 RustNameComponents {
                     name: "Il2CppObject".into(),
-                    namespace: Some("quest_hook::libil2cpp".to_string()),
+                    namespace: Some("__il".to_string()),
                     is_ptr: true,
                     is_mut: true,
 
@@ -146,7 +146,7 @@ impl<'b> RustNameResolver<'_, 'b> {
             ResolvedTypeData::Primitive(s) if *s == Il2CppTypeEnum::String => {
                 RustNameComponents {
                     name: "Il2CppString".into(),
-                    namespace: Some("quest_hook::libil2cpp".to_string()),
+                    namespace: Some("__il".to_string()),
                     is_mut: true,
                     is_ptr: true,
 
@@ -162,7 +162,7 @@ impl<'b> RustNameResolver<'_, 'b> {
             }
             ResolvedTypeData::Primitive(s) if *s == Il2CppTypeEnum::Void => RustNameComponents {
                 name: "Void".into(),
-                namespace: Some("quest_hook::libil2cpp".to_string()),
+                namespace: Some("__il".to_string()),
 
                 ..Default::default()
             },
@@ -188,7 +188,7 @@ impl<'b> RustNameResolver<'_, 'b> {
 
                 RustNameComponents {
                     name: "ByRefMut".into(),
-                    namespace: Some("quest_hook::libil2cpp".to_string()),
+                    namespace: Some("__il".to_string()),
 
                     generics: Some(vec![generic_formatted.clone().into()]),
                     ..Default::default()
@@ -210,7 +210,7 @@ impl<'b> RustNameResolver<'_, 'b> {
 
                 RustNameComponents {
                     name: "ByRef".into(),
-                    namespace: Some("quest_hook::libil2cpp".to_string()),
+                    namespace: Some("__il".to_string()),
 
                     generics: Some(vec![generic_formatted.clone().into()]),
                     ..Default::default()
@@ -327,7 +327,7 @@ impl<'b> RustNameResolver<'_, 'b> {
             // ValueTypePadding<{struct_size}>
             return RustNameComponents {
                 name: "ValueTypePadding".into(),
-                namespace: Some("quest_hook::libil2cpp".to_string()),
+                namespace: Some("__il".to_string()),
                 generics: Some(vec![format!("{}", struct_size).into()]),
 
                 ..Default::default()
@@ -363,7 +363,7 @@ impl<'b> RustNameResolver<'_, 'b> {
 fn il2cpp_object() -> RustNameComponents {
     RustNameComponents {
         name: "Il2CppObject".into(),
-        namespace: Some("quest_hook::libil2cpp".to_string()),
+        namespace: Some("__il".to_string()),
         is_mut: true,
         is_ptr: true,
 

@@ -145,6 +145,8 @@ impl RustContext {
             .sorted()
             .collect();
 
+        // `__il` (quest_hook::libil2cpp) and the glue's helpers.
+        writeln!(typedef_writer, "use crate::__cordl::prelude::*;")?;
         for m in modules {
             writeln!(typedef_writer, "use {m};")?;
         }
@@ -167,6 +169,18 @@ impl RustContext {
 
     pub(crate) fn insert_rust_type(&mut self, new_rs_ty: RustType) {
         self.typedef_types.insert(new_rs_ty.self_tag, new_rs_ty);
+    }
+
+    /// The directory of this context's file, relative to the source root:
+    /// its namespace module, such as `UnityEngine/UI`.
+    pub fn namespace_dir<'a>(
+        &'a self,
+        config: &super::config::RustGenerationConfig,
+    ) -> Option<&'a std::path::Path> {
+        self.fundamental_path
+            .parent()?
+            .strip_prefix(&config.source_path)
+            .ok()
     }
 
     pub fn get_module_path(&self, config: &super::config::RustGenerationConfig) -> String {

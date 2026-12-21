@@ -83,13 +83,13 @@ impl RustNameComponents {
 
     pub fn wrap_by_gc(self) -> RustNameComponents {
         if !self.is_ptr
-            || (self.namespace.as_deref() == Some("quest_hook::libil2cpp") && self.name == "Gc")
+            || (self.namespace.as_deref() == Some("__il") && self.name == "Gc")
         {
             return self;
         }
 
         RustNameComponents {
-            namespace: Some("quest_hook::libil2cpp".to_owned()),
+            namespace: Some("__il".to_owned()),
             name: "Gc".to_string(),
             is_opaque: self.is_opaque,
             generics: Some(vec![RustGeneric {

@@ -3,6 +3,7 @@ use std::{
     ffi::OsStr,
     fs::File,
     io::{BufWriter, Write},
+    path::{Path, PathBuf},
 };
 
 use itertools::Itertools;
@@ -259,14 +260,14 @@ impl RustContextCollection {
         }
 
         // Group each rust type to its list of dependencies
-        let dependency_graph: Vec<(&RustType, (Vec<_>, Vec<_>))> = self
+        let dependency_graph: Vec<(&RustType, &RustContext, (Vec<_>, Vec<_>))> = self
             .output_contexts()
             // each context has types
-            .flat_map(|c| c.typedef_types.values())
+            .flat_map(|c| c.typedef_types.values().map(move |t| (c, t)))
             // filter out types that have no feature
-            .filter(|t| t.self_def_feature.is_some() && t.self_impl_feature.is_some())
-            .filter(|t| !t.is_compiler_generated)
-            .map(|t| {
+            .filter(|(_, t)| t.self_def_feature.is_some() && t.self_impl_feature.is_some())
+            .filter(|(_, t)| !t.is_compiler_generated)
+            .map(|(c, t)| {
                 let def_dependencies = get_dependencies(
                     t.requirements.get_def_dependencies().iter(),
                     self,
@@ -278,18 +279,31 @@ impl RustContextCollection {
                     &t.self_tag,
                 );
 
-                (t, (def_dependencies, impl_dependencies))
+                (t, c, (def_dependencies, impl_dependencies))
             })
             .collect();
 
+        // Each namespace module is compiled only with its feature, which
+        // the def feature of every type in it turns on. A namespace feature
+        // turns on its parent namespace's.
+        let mut namespace_features: HashMap<String, Vec<String>> = HashMap::new();
+
         // get def features
-        // def features depend on def requirements
+        // def features depend on def requirements and their namespace
         let def_feature_block = dependency_graph
             // combine all features with same name that somehow exist
             .iter()
-            .map(|(t, (def_features, _))| {
+            .map(|(t, c, (def_features, _))| {
                 let feature_name = t.self_def_feature.as_ref().unwrap().name.clone();
-                (feature_name, def_features.clone())
+                let namespace = c.namespace_dir(config).and_then(|dir| {
+                    add_namespace_features(&mut namespace_features, dir)
+                });
+                let dependencies = def_features
+                    .iter()
+                    .map(|f| f.name.clone())
+                    .chain(namespace)
+                    .collect_vec();
+                (feature_name, dependencies)
             })
             .collect_vec();
 
@@ -297,10 +311,11 @@ impl RustContextCollection {
         // impl features depend on def of itself and its impl requirements
         let impl_feature_block = dependency_graph
             .into_iter()
-            .filter_map(|(t, (_, impl_features))| -> Option<_> {
+            .filter_map(|(t, _, (_, impl_features))| -> Option<_> {
                 // add the def feature as a dependency
                 let impl_features = std::iter::once(t.self_def_feature.clone()?)
                     .chain(impl_features)
+                    .map(|f| f.name.clone())
                     .collect_vec();
 
                 let name = t.self_impl_feature.as_ref()?.name.clone();
@@ -314,10 +329,11 @@ impl RustContextCollection {
             .into_iter()
             .chain(impl_feature_block)
             .unique_by(|(name, _)| name.clone())
+            .chain(namespace_features)
             .map(|(name, dependencies)| {
                 let formatted_dependencies = dependencies
                     .into_iter()
-                    .map(|s| format!("\"{}\"", s.name))
+                    .map(|s| format!("\"{s}\""))
                     .unique()
                     // Sort so things don't break git diffs
                     .sorted()
@@ -349,9 +365,41 @@ impl RustContextCollection {
         Ok(())
     }
 
+    /// The def features of the types each file holds. A file is compiled
+    /// only if one of them is on.
+    fn file_features(&self) -> HashMap<PathBuf, Vec<String>> {
+        self.output_contexts()
+            .map(|c| {
+                let features = c
+                    .typedef_types
+                    .values()
+                    .filter(|t| !t.is_compiler_generated)
+                    .filter_map(|t| t.self_def_feature.as_ref())
+                    .map(|f| f.name.clone())
+                    .sorted()
+                    .dedup()
+                    .collect_vec();
+                (c.fundamental_path.clone(), features)
+            })
+            .collect()
+    }
+
     pub fn write_namespace_modules(&self, config: &RustGenerationConfig) -> color_eyre::Result<()> {
         info!("Writing namespace modules!");
-        fn make_mod_dir(dir: &std::path::Path, name: &str) -> Result<(), color_eyre::eyre::Error> {
+
+        /// Writes the `mod` lines of `dir`'s module file, and those of its
+        /// subdirectories.
+        ///
+        /// Each line is gated by a feature: rust-analyzer loads every file a
+        /// `mod` line names, even if `cfg` removes all of its items, and
+        /// runs out of memory on the whole crate.
+        fn make_mod_dir(
+            root: &Path,
+            dir: &Path,
+            name: &str,
+            file_features: &HashMap<PathBuf, Vec<String>>,
+            namespace_features: &HashSet<String>,
+        ) -> Result<(), color_eyre::eyre::Error> {
             if !dir.exists() {
                 return Ok(());
             }
@@ -390,12 +438,32 @@ impl RustContextCollection {
                 let file_stem = module.file_stem().unwrap().to_string_lossy();
 
                 if module.is_dir() {
-                    make_mod_dir(module, "mod.rs")?;
+                    make_mod_dir(root, module, "mod.rs", file_features, namespace_features)?;
                     writeln!(buf_writer, "// namespace {};", file_stem)?;
+                    // A namespace without a feature holds only types that
+                    // are never compiled, but keep it to be safe.
+                    let feature = module
+                        .strip_prefix(root)
+                        .ok()
+                        .map(namespace_feature)
+                        .filter(|f| namespace_features.contains(f));
+                    if let Some(feature) = feature {
+                        writeln!(buf_writer, "#[cfg(feature = \"{feature}\")]")?;
+                    }
                     writeln!(buf_writer, "pub mod {};", file_stem)?;
                 } else if module.extension() == Some(OsStr::new("rs")) {
+                    // A file with no gated type is always compiled.
+                    let cfg = file_features
+                        .get(module)
+                        .and_then(|features| cfg_any_feature(features));
                     writeln!(buf_writer, "// class {}; export all", file_stem)?;
+                    if let Some(cfg) = &cfg {
+                        writeln!(buf_writer, "{cfg}")?;
+                    }
                     writeln!(buf_writer, "mod {};", file_stem)?;
+                    if let Some(cfg) = &cfg {
+                        writeln!(buf_writer, "{cfg}")?;
+                    }
                     writeln!(buf_writer, "pub use {}::*;", file_stem)?;
                 }
             }
@@ -426,13 +494,92 @@ impl RustContextCollection {
         #![allow(clippy::module_name_repetitions)]
         #![allow(clippy::similar_names)]
         #![allow(clippy::enum_variant_names)]
-        #![allow(clippy::large_enum_variant)]"
+        #![allow(clippy::large_enum_variant)]
+
+        // Helpers and macros for the generated files. `#[macro_use]` must
+        // come before the modules that use the macros.
+        #[macro_use]
+        mod __cordl;
+"
         )?;
         buf_writer.flush()?;
+        drop(buf_writer);
 
-        make_mod_dir(&config.source_path, "lib.rs")?;
+        let file_features = self.file_features();
+        let namespace_features: HashSet<String> = self
+            .output_contexts()
+            .filter(|c| file_features.get(&c.fundamental_path).is_some_and(|f| !f.is_empty()))
+            .filter_map(|c| c.namespace_dir(config))
+            .flat_map(|dir| dir.ancestors().map(namespace_feature).collect_vec())
+            .collect();
+
+        make_mod_dir(
+            &config.source_path,
+            &config.source_path,
+            "lib.rs",
+            &file_features,
+            &namespace_features,
+        )?;
+
+        // Written after the walk above, which would otherwise list it.
+        let glue_dir = config.source_path.join("__cordl");
+        std::fs::create_dir_all(&glue_dir)?;
+        for (name, contents) in [
+            ("mod.rs", include_str!("../../../cordl_internals_rs/glue/mod.rs")),
+            ("dev.rs", include_str!("../../../cordl_internals_rs/glue/dev.rs")),
+            ("release.rs", include_str!("../../../cordl_internals_rs/glue/release.rs")),
+        ] {
+            std::fs::write(glue_dir.join(name), contents)?;
+        }
 
         Ok(())
+    }
+}
+
+/// The feature that compiles the namespace module at `dir`, a path
+/// relative to the source root, such as `UnityEngine/UI`.
+fn namespace_feature(dir: &Path) -> String {
+    let path = dir
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .join("+");
+    let path: String = path
+        .chars()
+        .map(|c| match c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-' | '.') {
+            true => c,
+            false => '_',
+        })
+        .collect();
+    format!("cordl_ns_{path}")
+}
+
+/// Adds the features of the namespace at `dir` and of its parents, and
+/// returns the feature of `dir`. The source root itself has none.
+fn add_namespace_features(features: &mut HashMap<String, Vec<String>>, dir: &Path) -> Option<String> {
+    if dir.as_os_str().is_empty() {
+        return None;
+    }
+    let feature = namespace_feature(dir);
+    if !features.contains_key(&feature) {
+        let parent = dir.parent().and_then(|p| add_namespace_features(features, p));
+        features.insert(feature.clone(), parent.into_iter().collect());
+    }
+    Some(feature)
+}
+
+/// `#[cfg(...)]` true when any of `features` is on, or `None` for no
+/// features.
+fn cfg_any_feature(features: &[String]) -> Option<String> {
+    match features {
+        [] => None,
+        [feature] => Some(format!("#[cfg(feature = \"{feature}\")]")),
+        features => Some(format!(
+            "#[cfg(any({}))]",
+            features
+                .iter()
+                .map(|f| format!("feature = \"{f}\""))
+                .join(", ")
+        )),
     }
 }
 
@@ -440,6 +587,30 @@ impl RustContextCollection {
 mod tests {
     use super::*;
     use brocolib::global_metadata::TypeDefinitionIndex;
+
+    #[test]
+    fn namespace_features_turn_on_their_parents() {
+        let mut features = HashMap::new();
+        let feature = add_namespace_features(&mut features, Path::new("UnityEngine/UI"));
+        assert_eq!(feature.as_deref(), Some("cordl_ns_UnityEngine+UI"));
+        assert_eq!(features["cordl_ns_UnityEngine+UI"], ["cordl_ns_UnityEngine"]);
+        assert!(features["cordl_ns_UnityEngine"].is_empty());
+        assert_eq!(add_namespace_features(&mut features, Path::new("")), None);
+        assert_eq!(namespace_feature(Path::new("A b/C<1>")), "cordl_ns_A_b+C_1_");
+    }
+
+    #[test]
+    fn file_cfg_needs_any_type_feature() {
+        assert_eq!(cfg_any_feature(&[]), None);
+        assert_eq!(
+            cfg_any_feature(&["a".to_owned()]).as_deref(),
+            Some(r#"#[cfg(feature = "a")]"#)
+        );
+        assert_eq!(
+            cfg_any_feature(&["a".to_owned(), "b".to_owned()]).as_deref(),
+            Some(r#"#[cfg(any(feature = "a", feature = "b"))]"#)
+        );
+    }
 
     #[test]
     fn duplicate_modules_use_metadata_order() {
